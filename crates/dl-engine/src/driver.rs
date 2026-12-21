@@ -625,7 +625,7 @@ pub(crate) async fn run(
         ));
     }
     let client = build_client(opts.proxy.as_deref())?;
-    let limiter = engine.task_limiter(opts.global_bps, opts.task_bps);
+    let limiter = engine.task_limiter(task_id, opts.global_bps, opts.task_bps);
     let ctx = Arc::new(Ctx {
         engine: engine.clone(),
         opts,
@@ -2175,7 +2175,14 @@ async fn stream_range(
                     flushed_cursor.store(cursor, Ordering::Release);
                     return Ok(StreamOutcome::Done(effective_end));
                 }
-                ctx.limiter.acquire(n as u64).await;
+                tokio::select! {
+                    _ = ctx.cancel.cancelled() => {
+                        flush_batch(&mut batch_buf, &mut batch_start, &mut batch_opened, wtx).await?;
+                        flushed_cursor.store(cursor, Ordering::Release);
+                        return Ok(StreamOutcome::Aborted);
+                    }
+                    _ = ctx.limiter.acquire(n as u64) => {}
+                }
                 let mut slice = &rest[..n];
                 while !slice.is_empty() {
                     if batch_buf.is_empty() {
@@ -2439,7 +2446,13 @@ async fn stream_whole(
                     return Ok(StreamOutcome::Done(cursor));
                 }
                 let n = rest.len().min(Limiter::ACQUIRE_CAP as usize);
-                ctx.limiter.acquire(n as u64).await;
+                tokio::select! {
+                    _ = ctx.cancel.cancelled() => {
+                        flush_batch(&mut batch_buf, &mut batch_start, &mut batch_opened, &wtx).await?;
+                        return Ok(StreamOutcome::Done(cursor));
+                    }
+                    _ = ctx.limiter.acquire(n as u64) => {}
+                }
                 let mut slice = &rest[..n];
                 while !slice.is_empty() {
                     if batch_buf.is_empty() {

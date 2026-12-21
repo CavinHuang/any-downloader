@@ -5,9 +5,12 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod browser_download;
 mod commands;
+mod completed;
 mod nm;
 mod power;
+mod progress;
 mod schedule;
 mod ytdlp_update;
 
@@ -132,12 +135,23 @@ thread: {:?}
             // 扩展通道：启动即把 NM 指向自带 dl-server（幂等、best-effort）
             nm::ensure_registered();
 
+            app.manage(progress::Progress::default());
+            app.manage(completed::Completed::default());
+            app.manage(AppState {
+                engine: engine.clone(),
+            });
+            let mut rx = engine.subscribe();
+
             // 内嵌 IPC 管道：扩展推送 / dl-server call 直达本进程
             {
+                app.manage(browser_download::Pending::default());
+                let confirm = browser_download::handler(handle.clone());
                 let engine = engine.clone();
                 let endpoint = dl_ipc::resolve_pipe_name(None);
                 tauri::async_runtime::spawn(async move {
-                    if let Err(e) = dl_ipc::serve(engine, &endpoint).await {
+                    if let Err(e) =
+                        dl_ipc::serve_with_confirmation(engine, &endpoint, Some(confirm)).await
+                    {
                         tracing::error!(error = %e, "ipc pipe server exited");
                     }
                 });
@@ -156,10 +170,11 @@ thread: {:?}
                         .ok()
                         .flatten();
                 match tauri::async_runtime::block_on(
-                    dl_ipc::http_bridge::HttpBridgeServer::start(
+                    dl_ipc::http_bridge::HttpBridgeServer::start_with_confirmation(
                         engine.clone(),
                         bridge_port,
                         bridge_token,
+                        Some(browser_download::handler(handle.clone())),
                     ),
                 ) {
                     Ok(srv) => {
@@ -238,60 +253,35 @@ thread: {:?}
 
             // 引擎事件 → WebView（100ms 聚合进度 + 状态变更）
             {
-                let engine = engine.clone();
                 let handle = handle.clone();
                 tauri::async_runtime::spawn(async move {
-                    let mut rx = engine.subscribe();
                     loop {
                         match rx.recv().await {
+                            Ok(dl_engine::EngineEvent::Started { task_id, label }) => {
+                                progress::show(&handle, &task_id, &label, false);
+                            }
+                            Ok(dl_engine::EngineEvent::Completed { task_id }) => {
+                                completed::on_done(&handle, &task_id).await;
+                            }
                             Ok(ev) => {
-                                let _ = handle.emit("engine-event", &ev);
-                                // 完成通知（聚合与免打扰在 M7/M8 治理）
-                                if let dl_engine::EngineEvent::StateChanged {
-                                    status: dl_model::TaskStatus::Done,
-                                    task_id,
-                                } = &ev
+                                if let dl_engine::EngineEvent::StateChanged { task_id, status } =
+                                    &ev
                                 {
-                                    let st = handle.state::<AppState>();
-                                    if let Ok(Some(t)) = st.engine.get_task(task_id).await {
-                                        use tauri_plugin_notification::NotificationExt;
-                                        let _ = handle
-                                            .notification()
-                                            .builder()
-                                            .title("下载完成")
-                                            .body(t.filename.as_deref().unwrap_or(task_id))
-                                            .show();
-
-                                        // 完成后动作（设置 after_done；引擎只存设置，执行在应用层）
-                                        let action = st
-                                            .engine
-                                            .get_setting("after_done")
-                                            .await
-                                            .ok()
-                                            .flatten()
-                                            .unwrap_or_else(|| "none".into());
-                                        if action != "none" {
-                                            let dir = t.dir.clone().unwrap_or_else(
-                                                commands::default_download_dir_impl,
-                                            );
-                                            let file = std::path::Path::new(&dir)
-                                                .join(t.filename.as_deref().unwrap_or(""))
-                                                .display()
-                                                .to_string();
-                                            let run_cmd = st
-                                                .engine
-                                                .get_setting("run_command")
-                                                .await
-                                                .ok()
-                                                .flatten()
-                                                .unwrap_or_default();
-                                            commands::run_after_done(
-                                                &st.engine, &action, &run_cmd, &file, &dir, task_id,
-                                            )
-                                            .await;
+                                    use dl_model::TaskStatus;
+                                    match status {
+                                        TaskStatus::Canceled => {
+                                            progress::finish(&handle, task_id, Some(*status));
                                         }
+                                        TaskStatus::Paused | TaskStatus::Failed => {
+                                            progress::set_idle(&handle, task_id, true)
+                                        }
+                                        TaskStatus::Probing | TaskStatus::Downloading => {
+                                            progress::set_idle(&handle, task_id, false)
+                                        }
+                                        _ => {}
                                     }
                                 }
+                                let _ = handle.emit("engine-event", &ev);
                             }
                             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                             Err(_) => break,
@@ -312,7 +302,7 @@ thread: {:?}
 
             app.manage(commands::AppUpdateState::default());
             app.manage(commands::SpeedTestState::default());
-            app.manage(AppState { engine });
+
 
             // 托盘：左键/菜单恢复窗口，菜单退出
             let show = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
@@ -352,13 +342,30 @@ thread: {:?}
             Ok(())
         })
         .on_window_event(|window, event| {
-            // 关窗即隐藏到托盘（退出走托盘菜单）
+            // 确认窗的系统关闭按钮与取消一致，不能把待处理请求一起藏到托盘。
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let _ = window.hide();
+                if window.label() == browser_download::WINDOW {
+                    let _ = window.emit("download-dismiss", ());
+                } else if window.label() == completed::WINDOW {
+                    completed::dismiss(window.app_handle(), None);
+                } else {
+                    let _ = window.hide();
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
+            completed::completed_files,
+            completed::dismiss_completed,
+            progress::show_progress,
+            progress::progress_targets,
+            progress::progress_snapshot,
+            progress::set_progress_rate,
+            progress::set_progress_completion,
+            browser_download::request_download,
+            browser_download::pending_browser_download,
+            browser_download::probe_pending_download,
+            browser_download::resolve_browser_download,
             commands::list_tasks,
             commands::tasks_updated_since,
             commands::get_task,

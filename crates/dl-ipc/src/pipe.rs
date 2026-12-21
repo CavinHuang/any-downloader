@@ -6,7 +6,11 @@ use tokio::net::windows::named_pipe::ServerOptions;
 use crate::ipc;
 use dl_engine::Engine;
 
-pub async fn serve(engine: Engine, name: &str) -> std::io::Result<()> {
+pub async fn serve(
+    engine: Engine,
+    name: &str,
+    confirm: Option<crate::ConfirmHandler>,
+) -> std::io::Result<()> {
     // 标准模式：建一个实例等连接；连上后立刻建下一个实例，再处理当前连接，
     // 保证等待队列里始终有可用实例。
     let mut server = ServerOptions::new()
@@ -32,8 +36,9 @@ pub async fn serve(engine: Engine, name: &str) -> std::io::Result<()> {
         let current = server;
         server = ServerOptions::new().create(name)?;
         let engine = engine.clone();
+        let confirm = confirm.clone();
         tokio::spawn(async move {
-            if let Err(e) = ipc::serve_connection(&engine, current).await {
+            if let Err(e) = ipc::serve_connection(&engine, current, confirm).await {
                 tracing::warn!(error = %e, "ipc connection failed");
             }
         });

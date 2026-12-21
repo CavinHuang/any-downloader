@@ -904,33 +904,30 @@ async function cookieHeaderFor(url) {
   }
 }
 
-async function pushTask(url, headers, filename, postprocess, dir, startNow = true) {
-  // 统一小写规范化请求头并补 Cookie，彻底消除 cookie vs Cookie 重复键 bug
-  const existingCookie =
-    headers && Object.entries(headers).find(([k, v]) => k.toLowerCase() === "cookie" && v);
+async function browserItem({ url, headers, filename, postprocess }) {
+  // Cookie 兜底：显式头（嗅探/适配器）没有 Cookie 时从浏览器 cookie store 补
+  const existingCookie = headers && Object.entries(headers).find(([k, v]) => k.toLowerCase() === "cookie" && v);
   const fallbackCookie = existingCookie ? null : await cookieHeaderFor(url);
   const head = ADL.normalizeHeadersWithCookie(headers, fallbackCookie);
-  const add = await nmCall(
-    "task.add",
-    {
-      url,
-      headers: head || undefined,
-      filename: filename || undefined,
-      postprocess: postprocess && postprocess.length ? postprocess : undefined,
-      dir: dir || undefined,
-    },
-    5000
-  );
-  if (!add.ok) {
-    return { ok: false, error: (add.error && (add.error.code || add.error)) || "unknown" };
+  return {
+    url, filename: filename || undefined,
+    headers: head || undefined,
+    postprocess: postprocess?.length ? postprocess : undefined,
+  };
+}
+
+// 一次发送整批，主窗口获得焦点后 popup 即使关闭，也不会丢失后续资源。
+async function requestConfirmation(items, documents = [], dir, startNow = true) {
+  const downloads = await Promise.all(items.map(browserItem));
+  const resp = await nmCall("task.confirm", { downloads, documents, dir, queue: !startNow }, documents.length ? 20000 : 5000);
+  if (!resp.ok || !resp.result?.pending) {
+    return { ok: false, error: resp.error?.code || resp.error || "confirmation_unavailable" };
   }
-  const taskId = add.result && add.result.id;
-  if (!startNow) {
-    return { ok: true, taskId, started: false, queued: true };
-  }
-  // 即建即下：推送成功后立刻请求宿主开始下载（DESIGN §5.4 即建即下）
-  const start = await nmCall("task.start", { id: taskId }, 5000);
-  return { ok: true, taskId, started: !!start.ok };
+  return { ok: true, pending: true };
+}
+
+function pushTask(url, headers, filename, postprocess, dir, startNow = true) {
+  return requestConfirmation([{ url, headers, filename, postprocess }], [], dir, startNow);
 }
 
 async function pushToApp(rec, startNow = true) {
@@ -1064,7 +1061,8 @@ async function adapterPush(tabId, urls, startNow = true) {
     if (urls && urls.length) return urls.includes(r.url); // 显式勾选（含可选变体）
     return !r.optional; // 一键推送：跳过可选画质变体
   });
-  const docs = list.filter((r) => r.kind === "document" && r.meta && r.meta.document);
+  // 用户可以取消再推送，改写引用与追加划线时不修改原始缓存。
+  const docs = structuredClone(list.filter((r) => r.kind === "document" && r.meta && r.meta.document));
   const imgs = list.filter((r) => r.kind !== "document");
 
   // —— 文章合集模式（docs/MEDIA-ADAPTERS.md §11.4）：文档+图片同批推送时
@@ -1101,61 +1099,26 @@ async function adapterPush(tabId, urls, startNow = true) {
     }
   }
 
-  let pushed = 0;
-  let docTaskId = null;
-  const multiDownloads = startNow && imgs.length > 1;
-  // 图片先推（多图先入队再按并发上限依次开始）；文档瞬时完成殿后
-  for (const r of [...imgs, ...docs]) {
-    if (r.kind === "document") {
-      const doc = r.meta.document;
-      // 文章导出（排版 HTML / Markdown）：内容生成型 → task.add_content 落盘，
-      // 引擎侧直接 Done，无下载阶段
-      const resp = await nmCall(
-        "task.add_content",
-        {
-          filename: r.filename,
-          mime: doc.mime,
-          content: doc.content,
-          dir: collection ? collection.dir : undefined,
-          source_url: /^https?:/i.test(entry.sourceUrl || "") ? entry.sourceUrl : undefined,
-        },
-        20000 // 大文章 HTML 数 MB：帧传输 + 落盘，超时放宽
-      );
-      if (resp.ok) {
-        pushed += 1;
-        docTaskId = resp.result && resp.result.id;
-      }
-      continue;
-    }
-    // 视频号等平台的后处理（解密）随任务下发，引擎完成下载后执行
+  const downloads = imgs.map(r => {
     const dec = r.meta && r.meta.decrypt;
-    const resp = await pushToApp({
-      url: r.url,
-      headers: r.headers,
-      filename: r.filename,
-      dir: collection ? collection.dir : undefined,
-      postprocess:
-        dec && dec.seed ? [{ algo: dec.algo || "isaac64-xor", seed: dec.seed }] : null,
-    }, multiDownloads ? false : startNow);
-    if (resp.ok || resp.error === "task_exists") pushed += 1;
-  }
-  if (multiDownloads && pushed > 0) {
-    await nmCall("queue.start", {}, 5000);
-  }
-  flashBadge(tabId, pushed > 0);
-  return {
-    ok: pushed > 0,
-    pushed,
-    total: list.length,
-    dir: collection ? collection.name : undefined,
-    docTaskId: docTaskId || undefined,
-  };
+    return {
+      url: r.url, headers: r.headers, filename: r.filename,
+      postprocess: dec?.seed ? [{ algo: dec.algo || "isaac64-xor", seed: dec.seed }] : undefined,
+    };
+  });
+  const documents = docs.map(r => ({
+    filename: r.filename, mime: r.meta.document.mime, content: r.meta.document.content,
+    source_url: /^https?:/i.test(entry.sourceUrl || "") ? entry.sourceUrl : undefined,
+  }));
+  const result = await requestConfirmation(downloads, documents, collection?.dir, startNow);
+  flashBadge(tabId, result.ok);
+  return { ...result, pushed: result.ok ? downloads.length + documents.length : 0, total: list.length };
 }
 
 // —— 视频悬浮下载（video-overlays.js 单击入口）：智能解析当前视频来源并推送。
 //     决策逻辑在 core.js pickVideoSource（纯函数，node 可测）；这里负责取
 //     probe 缓存/嗅探快照、按计划分派到 adapterPush（保解密/文件名规则）或
-//     pushTask（即建即下 + Cookie 兜底）。
+//     pushTask（桌面确认 + Cookie 兜底）。
 async function videoDownload(tabId, msg) {
   if (tabId == null) return { ok: false, error: "no_tab" };
   const startNow = msg.start !== false;
@@ -1542,6 +1505,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     sendResponse({ ok: true, items });
     return;
   }
+  if (msg.type === "push-batch") {
+    requestConfirmation(msg.items, [], undefined, msg.start !== false).then(sendResponse);
+    return true;
+  }
   if (msg.type === "push") {
     pushToApp(msg.rec, msg.start !== false).then(sendResponse);
     return true; // 异步响应
@@ -1741,8 +1708,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
   if (msg.type === "nm") {
-    // popup/float 控制转发：task.* / settings.get / task.add_content...
-    // （超时可由调用方指定：大文章 add_content 单帧可达数 MB，5s 默认不够）
+    // 任务控制与文档导出。文章正文单帧可达数 MB，允许调用方延长超时。
     nmCall(msg.method, msg.params, Math.min(msg.timeoutMs || 5000, 30000)).then((resp) =>
       sendResponse(resp)
     );

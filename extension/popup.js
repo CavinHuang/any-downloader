@@ -1,5 +1,8 @@
 // popup：本页资源（过滤/多选批量推送）+ 主程序任务（实时进度/控制）
 const ERROR_TEXT = {
+  unknown_method: "请更新桌面端后再发送下载请求",
+  confirmation_unavailable: "请打开支持下载确认的桌面端",
+  confirmation_failed: "桌面端无法接收请求，请先处理待确认的下载",
   app_not_running: "主程序未运行——请先启动桌面端",
   timeout: "主程序响应超时",
   invalid_params: "参数被拒绝",
@@ -375,11 +378,7 @@ function renderResItem(item) {
     btn.textContent =
       previous.error === "task_exists"
         ? "已存在"
-        : previous.queued
-          ? "已入队"
-          : previous.started
-            ? "已开始"
-            : "已添加";
+        : previous.pending ? "待确认" : "已添加";
     btn.disabled = true;
     btn.className = "pushed";
     qBtn.hidden = true;
@@ -440,7 +439,7 @@ function renderResItem(item) {
         const vFilename = item.filename && vLabel ? item.filename.replace(/\.mp4$/i, ` - ${vLabel}.mp4`) : item.filename;
         const resp = await pushTask(pushUrl, item.headers, vFilename);
         const success = resp?.ok || resp?.error === "task_exists";
-        vb.textContent = success ? "已添加" : "重试";
+        vb.textContent = success ? "待确认" : "重试";
         vb.disabled = !!success;
         if (success) vb.classList.add("pushed");
         else {
@@ -466,7 +465,7 @@ function applyPushResult(div, btn, resp) {
     return true;
   }
   if (resp && resp.ok) {
-    btn.textContent = resp.queued ? "已入队" : resp.started ? "已开始" : "已创建";
+    btn.textContent = "待确认";
     btn.className = "pushed";
     return true;
   }
@@ -500,6 +499,21 @@ async function pushTask(url, headers, filename, startNow = true) {
   }
 }
 
+async function pushSelection(items, startNow = true) {
+  if (items.length === 1) {
+    const { url, headers, filename } = items[0];
+    return pushTask(url, headers, filename, startNow);
+  }
+  try {
+    return await send({
+      type: "push-batch", start: startNow,
+      items: items.map(({ url, headers, filename }) => ({ url, headers, filename })),
+    }, 15000);
+  } catch (e) {
+    return { ok: false, error: e.message || "unknown" };
+  }
+}
+
 async function downloadResources(items, startNow = true) {
   if (batchBusy || items.length === 0) return;
   batchBusy = true;
@@ -509,28 +523,20 @@ async function downloadResources(items, startNow = true) {
   if (selQueueBtn) selQueueBtn.disabled = true;
   (startNow ? selPushBtn : selQueueBtn || selPushBtn).textContent = "正在添加…";
   renderFilters();
-  let ok = 0, duplicate = 0;
-  const failures = [];
-  const multiStart = startNow && items.length > 1;
   try {
-    for (const item of items) {
-      const result = await pushTask(item.url, item.headers, item.filename, multiStart ? false : startNow);
-      if (result?.ok || result?.error === "task_exists") {
-        if (result.error === "task_exists") duplicate += 1;
-        else ok += 1;
+    const result = await pushSelection(items, startNow);
+    const feedback = document.getElementById("download-result");
+    if (result?.ok) {
+      for (const item of items) {
         downloadedResources.set(item.url, result);
         selected.delete(item.url);
-      } else {
-        failures.push(result?.error || "未知错误");
       }
+      feedback.className = "result-ok";
+      feedback.textContent = `已发送 ${items.length} 项，请在桌面端确认`;
+    } else {
+      feedback.className = "result-skip";
+      feedback.textContent = `发送失败 ${items.length} 项：${ERROR_TEXT[result?.error] || result?.error || "未知错误"}`;
     }
-    if (multiStart && ok > 0) {
-      await send({ type: "nm", method: "queue.start", params: {} });
-    }
-    const feedback = document.getElementById("download-result");
-    feedback.className = failures.length || duplicate ? "result-skip" : "result-ok";
-    feedback.textContent = `${startNow ? "已添加" : "已入队"} ${ok} 项 · 已存在 ${duplicate} 项 · 失败 ${failures.length} 项`;
-    if (failures.length) feedback.textContent += `：${ERROR_TEXT[failures[0]] || failures[0]}`;
   } finally {
     batchBusy = false;
     selPushBtn.disabled = false;
@@ -1125,19 +1131,11 @@ function init() {
         }
         const resources = resolved?.ok && Array.isArray(resolved.resources) ? resolved.resources.filter(resource => !resource.optional) : [];
         if (resources.length === 0) throw new Error(ERROR_TEXT[resolved?.error] || resolved?.error || "未识别到可下载内容");
-        let ok = 0, duplicate = 0;
-        const failures = [];
-        for (const resource of resources) {
-          const result = await pushTask(resource.url, resource.headers, resource.filename, startNow);
-          if (result?.ok) ok += 1;
-          else if (result?.error === "task_exists") duplicate += 1;
-          else failures.push(result?.error || "未知错误");
-        }
-        pasteNote.className = failures.length ? "warn" : "";
-        pasteNote.textContent = `${startNow ? "已添加" : "已入队"} ${ok} 项 · 已存在 ${duplicate} 项 · 失败 ${failures.length} 项`;
-        if (failures.length) pasteNote.textContent += `：${ERROR_TEXT[failures[0]] || failures[0]}`;
-        else pasteInput.value = "";
-        if (ok > 0) renderTasks();
+        const result = await pushSelection(resources, startNow);
+        if (!result?.ok) throw new Error(ERROR_TEXT[result?.error] || result?.error || "发送失败");
+        pasteNote.className = "";
+        pasteNote.textContent = `已发送 ${resources.length} 项，请在桌面端确认`;
+        pasteInput.value = "";
       } catch (error) {
         pasteNote.className = "error";
         pasteNote.textContent = "下载失败：" + String(error.message || error);
@@ -1278,14 +1276,9 @@ async function renderSiteCard(tabId) {
     try {
       const result = await send({ type: "adapter-push", tabId, start: startNow });
       if (!result?.ok) throw new Error(ERROR_TEXT[result?.error] || result?.error || "未能添加下载任务");
-      const partial = result.total && result.pushed < result.total;
-      freshPush.textContent = partial ? "重试未完成" : startNow ? "已添加任务" : "下载资源";
-      if (freshQueue) freshQueue.textContent = partial ? "重试入队" : startNow ? "入队" : "已入队";
-      feedback.className = partial ? "result-skip" : "result-ok";
-      feedback.textContent = `${startNow ? "已添加" : "已入队"} ${result.pushed}${result.total ? "/" + result.total : ""} 项${result.dir ? " · 保存目录：" + result.dir : ""}`;
-      freshPush.disabled = !partial;
-      if (freshQueue) freshQueue.disabled = !partial;
-      renderTasks();
+      activeBtn.textContent = "待确认";
+      feedback.className = "result-ok";
+      feedback.textContent = `已发送 ${result.pushed} 项，请在桌面端确认`;
     } catch (error) {
       freshPush.disabled = false;
       freshPush.textContent = "重试下载";

@@ -1,0 +1,65 @@
+.transfer-window {
+  display: flex; flex-direction: column; height: 100%; overflow: auto;
+  background: var(--panel); font-size: 14px; font-variant-numeric: tabular-nums;
+  --pad: 22px;
+}
+.transfer-window > * { flex-shrink: 0; }
+.transfer-window nav {
+  display: flex; gap: 12px; padding: 0 var(--pad); background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+.transfer-window [role=tab] {
+  padding: 12px 8px 10px; border: 0; border-bottom: 3px solid transparent;
+  border-radius: 0; background: transparent; color: var(--muted);
+}
+.transfer-window [role=tab][aria-selected=true] { font-weight: 600; color: var(--accent-ink); border-bottom-color: var(--accent); }
+.transfer-window [role=tab]:hover:enabled { color: var(--accent-ink); }
+.transfer-window header { margin: 14px var(--pad) 10px; }
+.transfer-window h2, .progress-path, .progress-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.transfer-window h2 { font: 600 16px/1.5 var(--font-ui); }
+.transfer-window header select { padding: 5px 8px; font-weight: 600; }
+.progress-source { font-size: 13px; color: var(--accent-ink); margin-top: 3px; }
+.transfer-metrics { padding: 0 var(--pad); }
+.transfer-metrics dl { display: grid; grid-template-columns: 26% 1fr; margin: 0 0 15px; line-height: 1.9; }
+.transfer-metrics dt, .connection-note, .progress-path, .transfer-options p { color: var(--muted); }
+.transfer-metrics dd { margin: 0; font-weight: 500; }
+.progress-state { color: var(--accent-ink); font-weight: 600 !important; }
+.progress-state.done, .segment-table .finished, .rate-input [role=status] { color: var(--ok-ink); }
+.progress-state.failed, .progress-error { color: var(--err-ink); }
+.progress-path, .progress-error { margin: 5px 0 12px; font-size: 13px; }
+.transfer-window > .progress-error { margin: 8px var(--pad) 0; overflow-wrap: anywhere; }
+.transfer-window .bar { height: 24px; border: 1px solid var(--border); background: var(--bg); border-radius: 5px; }
+.transfer-window .overall { position: relative; }
+.overall .fill { background: var(--ok); border-radius: 0; }
+.overall .fill.paused { background: var(--warn); }
+.overall .fill.failed, .overall .fill.canceled { background: var(--err); }
+.overall strong { position: absolute; inset: 0; z-index: 1; font-size: 13px; text-align: center; color: var(--text); text-shadow: 0 0 4px var(--panel); }
+.range-map, .connection-note { text-align: center; margin-top: 11px; font-size: 12px; color: var(--muted); }
+.range-map .multi { margin-top: 5px; }
+.range-map .seg { border-color: var(--scroll-thumb); }
+.transfer-actions { display: flex; gap: 8px; align-items: center; padding: 15px var(--pad); }
+.transfer-actions button { min-width: 80px; font-size: 13px; }
+.transfer-actions .toggle-details { border: 0; color: var(--accent-ink); padding: 0; min-width: auto; }
+.segment-table { flex: 1 1 auto; min-height: 126px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; margin: 0 var(--pad) 17px; }
+.segment-table table { border-collapse: collapse; width: 100%; text-align: left; font-size: 13px; }
+.segment-table th, .segment-table td { padding: 5px 12px; white-space: nowrap; }
+.segment-table th { position: sticky; top: 0; background: var(--bg); font-weight: 600; }
+.segment-table td { border-top: 1px solid var(--border-soft); }
+.segment-table tbody tr:nth-child(even) { background: var(--bg); }
+.transfer-options { flex-grow: 1; margin: 8px var(--pad) 0; border-top: 1px solid var(--border); padding-top: 18px; }
+.transfer-options fieldset { padding: 0; border: 0; margin: 0; }
+.transfer-options label { display: flex; align-items: center; gap: 9px; color: var(--text); font-size: 14px; width: fit-content; }
+.transfer-options input:not([type=number]) { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.transfer-options p { font-size: 13px; }
+.transfer-options select { width: 60%; }
+.rate-input { display: flex; align-items: center; gap: 10px; margin: 14px 0 0 25px; }
+.rate-input input { max-width: 145px; padding: 6px 10px; }
+.rate-input button { margin-left: 12px; }
+.progress-empty { padding: 24px; }
+@media (max-width: 540px) {
+  .transfer-window { --pad: 14px; }
+  .transfer-window nav { gap: 4px; }
+  .transfer-window [role=tab] { font-size: 13px; }
+  .transfer-actions button { min-width: 64px; padding: 6px 9px; }
+  .segment-table th, .segment-table td { padding: 5px 7px; }
+}

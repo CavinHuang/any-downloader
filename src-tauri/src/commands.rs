@@ -132,8 +132,17 @@ pub async fn search_content(
 
 /// 删除任务（运行中任务需先取消/暂停）。
 #[tauri::command]
-pub async fn remove_task(state: State<'_, AppState>, id: String) -> Result<bool, String> {
-    state.engine.remove(&id).await.map_err(str_err)
+pub async fn remove_task(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<bool, String> {
+    let removed = state.engine.remove(&id).await.map_err(str_err)?;
+    if removed {
+        crate::progress::finish(&app, &id, None);
+        crate::completed::dismiss(&app, Some(&id));
+    }
+    Ok(removed)
 }
 
 #[tauri::command]
@@ -487,22 +496,36 @@ pub async fn import_tasks(state: State<'_, AppState>, path: String) -> Result<us
     Ok(imported)
 }
 
-/// 打开成品：文件存在则打开文件，否则打开目录。
+/// 打开成品。文件丢失时保留弹窗并提示，用户仍可选择打开所在目录。
 #[tauri::command]
-pub async fn open_task(state: State<'_, AppState>, id: String) -> Result<(), String> {
+pub async fn open_task(
+    state: State<'_, AppState>,
+    id: String,
+    expected_filename: Option<String>,
+) -> Result<(), String> {
     let t = state
         .engine
         .get_task(&id)
         .await
         .map_err(str_err)?
         .ok_or_else(|| "task not found".to_string())?;
-    let dir = t.dir.clone().unwrap_or_else(default_download_dir_impl);
-    let path = std::path::Path::new(&dir).join(t.filename.as_deref().unwrap_or(""));
-    if path.exists() {
-        tauri_plugin_opener::open_path(path, None::<&str>).map_err(|e| e.to_string())
-    } else {
-        tauri_plugin_opener::open_path(dir, None::<&str>).map_err(|e| e.to_string())
+    if t.status != dl_model::TaskStatus::Done {
+        return Err("file_not_ready".into());
     }
+    let dir = t.dir.unwrap_or_else(default_download_dir_impl);
+    let name = t.filename.ok_or("file_not_found")?;
+    // 操作时任务可能已改名，不能打开与弹窗中显示的名称不同的文件。
+    if expected_filename
+        .as_deref()
+        .is_some_and(|shown| shown != name)
+    {
+        return Err("file_name_changed".into());
+    }
+    let path = std::path::Path::new(&dir).join(name);
+    if !path.is_file() {
+        return Err("file_not_found".into());
+    }
+    tauri_plugin_opener::open_path(path, None::<&str>).map_err(|e| e.to_string())
 }
 
 /// 浏览器扩展 NM 通道是否已注册（Chrome/Edge/Brave/Arc/Vivaldi/Chromium 任一即视为已注册）。

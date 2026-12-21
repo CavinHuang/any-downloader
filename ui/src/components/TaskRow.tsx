@@ -127,7 +127,7 @@ export function TaskRow({
       </div>
       <div className={`c-progress ${task.status}`}>
         <div className="progress-summary">
-          <span className="progress-pct-label">{task.status === "done" ? t("status_done") : total ? `${pct}%` : t(`status_${task.status}`)}</span>
+          {active ? <button className="show-progress progress-pct-label" title={t("showProgress")} onClick={e => { e.stopPropagation(); void api.showProgress(task.id).catch(err => showToast(String(err), "error")); }}>{total ? `${pct}%` : t(`status_${task.status}`)}</button> : <span className="progress-pct-label">{task.status === "done" ? t("status_done") : total ? `${pct}%` : t(`status_${task.status}`)}</span>}
           {active && segs && segs.length > 1 && (
             <span className="thread-pill">
               {t("threadsN").replace("{n}", String(segs.filter((sg) => sg.written < sg.end - sg.start).length || segs.length))}

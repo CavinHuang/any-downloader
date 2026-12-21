@@ -20,6 +20,7 @@ async function mock(context) {
   await context.addInitScript(({fixtures}) => {
     window.__qaTasks = fixtures;
     window.__qaCalls = [];
+    window.__browserQueue = [];
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
     window.__qaSettings = {default_dir: 'D:\\Downloads', segments:'8', conflict:'rename', task_bps:'0', global_bps:'0', max_concurrent:'3', max_auto_retry:'3', clipboard_monitor:'on', auto_categorize:'off', after_done:'none'};
     let callback = 0;
@@ -37,7 +38,36 @@ async function mock(context) {
         if (command === 'get_autostart') return false;
         if (command === 'nm_registered') return true;
         if (command === 'plugin:app|version') return '0.4.0';
-        if (command === 'plugin:event|listen') return ++callback;
+        if (command === 'plugin:event|listen') {
+          if (args.event === 'download-pending') window.__wakeBrowser = window['_'+args.handler];
+          if (args.event === 'download-dismiss') window.__dismiss = window['_'+args.handler];
+          if (args.event === 'downloads-submitted') window.__submitted = window['_'+args.handler];
+          if (args.event === 'clipboard-url') window.__clipboard = window['_'+args.handler];
+          return ++callback;
+        }
+        if (command === 'request_download') return window.__requestLinks(args.urls);
+        if (command === 'pending_browser_download') {
+          const request = window.__browserQueue[0];
+          if (!request) return null;
+          return {
+            can_probe: request.files.length === 1, can_defer:true, category:null, remembered:[],
+            folders:{'':request.dir, '压缩包':request.dir+'\\压缩包', '文档':request.dir+'\\文档'},
+            ...request
+          };
+        }
+        if (command === 'probe_pending_download') {
+          if (args.id !== window.__browserQueue[0]?.id) throw 'stale id';
+          if (args.id === 87) throw 'info unavailable';
+          return {filename:'example.zip',total_bytes:390987776,segmented:true,mime:'application/zip'};
+        }
+        if (command === 'resolve_browser_download') {
+          if (args.id !== window.__browserQueue[0]?.id) throw 'stale id';
+          const request = window.__browserQueue.shift();
+          const skipped = request.files.flatMap(({url},i) => /duplicate|unavailable/.test(url) ? [i] : []);
+          const result = {later:args.options?.later, ok: args.accept ? request.files.length - skipped.length : 0, duplicate: skipped.length ? 1 : 0, failed: skipped.length ? 1 : 0, error:skipped.length ? 'network_error: unavailable' : null};
+          if (!request.browser) await window.__reply(args.accept ? skipped : null, result);
+          return result;
+        }
         if (command === 'probe_url') return {filename:'test.pdf', total_bytes:1024, mime:'application/pdf', segmented:true};
         if (command === 'set_setting') {window.__qaSettings[args.key] = args.value; return;}
         if (command === 'plugin:dialog|open' && args.options?.directory) return 'D:\\Downloads\\Custom';
@@ -117,25 +147,98 @@ async function mock(context) {
     await page.getByRole('dialog').waitFor();
     await page.screenshot({animations:'disabled',path:path.join(output,'detail.png')});
     await page.keyboard.press('Escape');
+    const dialogPage = await context.newPage();
+    dialogPage.on('pageerror', e=>errors.push(e.message));
+    await dialogPage.setViewportSize({width:600,height:476});
+    await dialogPage.goto(new URL('download-confirm.html',url).href);
+    await dialogPage.waitForFunction(()=>!!window.__wakeBrowser);
+    let reply;
+    await page.exposeFunction('__requestLinks', urls=>new Promise((resolve,reject)=>{
+      reply = resolve;
+      dialogPage.evaluate(urls=>{
+        window.__browserQueue.push({id:19,browser:false,dir:'D:\\Downloads',files:urls.map(url=>({url}))});
+        window.__wakeBrowser({payload:null});
+      },urls).catch(reject);
+    }));
+    await dialogPage.exposeFunction('__reply',async (skipped, result)=>{
+      if (skipped) await page.evaluate(payload=>window.__submitted({payload}),result);
+      reply(skipped);
+    });
+    await dialogPage.evaluate(() => {
+      window.__browserQueue.push({id:11,browser:true,dir:'D:\\Downloads',files:[{url:'https://example.com/releases/v1.0/resources-win-x64.zip',filename:'resources-win-x64.zip'}]});
+      window.__wakeBrowser({payload:null});
+    });
+    const confirm = dialogPage.getByRole('dialog',{name:'确认下载'});
+    await confirm.waitFor();
+    assert.equal(await dialogPage.locator('#browser-filename').inputValue(),'resources-win-x64.zip');
+    assert.equal(await dialogPage.locator('#browser-dir').inputValue(),'D:\\Downloads');
+    assert.ok(await dialogPage.evaluate(() => !window.__qaCalls.some(c=>['add_task','start_download','resolve_browser_download'].includes(c.command))));
+    assert.ok(await dialogPage.evaluate(()=>!window.__qaCalls.some(c=>c.command==='probe_pending_download')));
+    await dialogPage.locator('#browser-category').selectOption('压缩包');
+    assert.equal(await dialogPage.locator('#browser-dir').inputValue(),'D:\\Downloads\\压缩包');
+    await confirm.getByRole('checkbox').check();
+    await dialogPage.screenshot({animations:'disabled',path:path.join(output,'before-download.png')});
+    await dialogPage.locator('#browser-filename').fill('下载示例-win-x64.zip');
+    await confirm.getByRole('button',{name:'查询文件信息'}).click();
+    await confirm.getByText('支持断点续传').waitFor();
+    assert.equal(await dialogPage.locator('#browser-filename').inputValue(),'下载示例-win-x64.zip');
+    assert.ok(await confirm.getByText('372.9 MB').isVisible());
+    assert.ok(await dialogPage.locator('.confirm-body').evaluate(el=>el.scrollHeight<=el.clientHeight));
+    await confirm.getByRole('button',{name:'浏览…'}).click();
+    await dialogPage.evaluate(() => {
+      window.__browserQueue.push({id:12,browser:true,dir:'D:\\Batch',files:[{url:'https://example.com/b.pdf'},{url:'https://example.com/c.pdf'}]});
+      window.__wakeBrowser({payload:null});
+    });
+    await dialogPage.screenshot({animations:'disabled',path:path.join(output,'browser-confirm.png')});
+    await confirm.getByRole('button',{name:'开始下载'}).click();
+    await dialogPage.waitForFunction(()=>document.querySelectorAll('.browser-files li').length===2);
+    assert.equal(await dialogPage.locator('#browser-filename').count(),0);
+    await dialogPage.keyboard.press('Escape');
+    await confirm.waitFor({state:'detached'});
+    assert.deepEqual(await dialogPage.evaluate(()=>window.__qaCalls.filter(c=>c.command==='resolve_browser_download').map(c=>[c.args.id,c.args.accept,c.args.dir,c.args.filename])),[
+      [11,true,'D:\\Downloads\\Custom','下载示例-win-x64.zip'],[12,false,undefined,undefined]
+    ]);
+    assert.deepEqual(await dialogPage.evaluate(()=>window.__qaCalls.find(c=>c.command==='resolve_browser_download').args.options),
+      {later:false,category:'压缩包',remember:true});
+    await page.locator('.link-entry input').fill('https://example.com/draft');
+    await page.evaluate(()=>window.__clipboard({payload:{url:'https://example.com/clipboard.pdf'}}));
+    await page.locator('.clip button').first().click();
+    await confirm.waitFor();
+    assert.equal(await dialogPage.locator('.browser-files span').textContent(),'https://example.com/clipboard.pdf');
+    await dialogPage.evaluate(()=>window.__dismiss({payload:null}));
+    await confirm.waitFor({state:'detached'});
+    assert.equal(await page.locator('.link-entry input').inputValue(),'https://example.com/draft');
+    assert.ok(await page.evaluate(()=>!window.__qaCalls.some(c=>c.command==='add_task')));
     await page.locator('.link-entry input').fill('not-a-url');
-    await page.getByRole('button',{name:'立即下载',exact:true}).click();
-    assert.ok(await page.getByText('请输入有效的 HTTP 或 HTTPS 下载链接，多个链接用空格分隔。').isVisible());
+    await page.locator('.link-entry button[type=submit]').click();
+    assert.ok(await page.getByText('请输入有效的下载链接（支持 HTTP/HTTPS/thunder/flashget/qqdl），多个链接用空格分隔。').isVisible());
     await page.locator('.link-entry input').fill('https://example.com/direct.pdf');
-    await page.getByRole('button',{name:'立即下载',exact:true}).click();
-    await page.waitForFunction(() => window.__qaCalls.some(c => c.command==='add_task' && c.args.url.endsWith('/direct.pdf')));
-    assert.equal(await page.getByRole('dialog').count(),0,'quick download starts without dialog');
+    await page.locator('.link-entry button[type=submit]').click();
+    await confirm.waitFor();
+    assert.equal(await page.getByRole('dialog').count(),0,'confirmation uses a separate window');
+    assert.equal(await page.locator('.link-entry input').inputValue(),'https://example.com/direct.pdf');
+    await confirm.getByRole('button',{name:'取消'}).click();
+    await confirm.waitFor({state:'detached'});
+    assert.equal(await page.locator('.link-entry input').inputValue(),'https://example.com/direct.pdf');
+    await page.locator('.link-entry input').press('Enter');
+    await confirm.getByRole('button',{name:'稍后下载'}).click();
+    assert.ok(await dialogPage.evaluate(()=>window.__qaCalls.some(c=>c.command==='resolve_browser_download' && c.args.id===19 && c.args.options?.later)));
     await page.waitForFunction(() => document.querySelector('.link-entry input').value==='');
-    assert.ok(await page.evaluate(() => window.__qaCalls.some(c=>c.command==='start_download')));
+    assert.ok(await page.evaluate(()=>!window.__qaCalls.some(c=>['add_task','start_download'].includes(c.command))));
     await page.locator('.link-entry input').evaluate(input => {
       const data = new DataTransfer(); data.setData('text/plain','https://example.com/batch.pdf\nhttps://example.com/duplicate.pdf\nhttps://example.com/unavailable.pdf');
       input.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
     });
     assert.equal(await page.locator('.link-entry input').inputValue(),'https://example.com/batch.pdf https://example.com/duplicate.pdf https://example.com/unavailable.pdf');
-    await page.getByRole('button',{name:'立即下载',exact:true}).click();
+    await page.locator('.link-entry button[type=submit]').click();
+    await confirm.waitFor();
+    assert.equal(await dialogPage.locator('.browser-files li').count(),3);
+    await confirm.getByRole('button',{name:'开始下载'}).click();
     await page.waitForFunction(() => document.querySelector('.link-entry input').value==='https://example.com/duplicate.pdf https://example.com/unavailable.pdf');
     assert.ok(await page.getByText('network_error: unavailable',{exact:true}).isVisible());
+    await dialogPage.close();
     await page.locator('.link-entry input').fill('');
-    await page.getByRole('button',{name:'新建下载',exact:true}).first().click();
+    await page.locator('.entry-more-btn').click();
     await page.getByRole('dialog').waitFor();
     await page.locator('textarea').first().fill('https://example.com/options.pdf');
     await page.getByRole('button',{name:'浏览…',exact:true}).click();
@@ -145,10 +248,11 @@ async function mock(context) {
     await page.getByRole('dialog').waitFor({state:'detached'});
     assert.ok(await page.evaluate(() => window.__qaCalls.some(c=>c.command==='add_task' && c.args.url.endsWith('/options.pdf') && c.args.dir.endsWith('Custom'))));
     await page.getByRole('button',{name:'设置',exact:true}).click();
-    await page.getByRole('dialog').waitFor();
+    await page.locator('.settings-footer').waitFor();
     await page.screenshot({animations:'disabled',path:path.join(output,'settings.png')});
     await page.getByRole('button',{name:'保存',exact:true}).click();
-    await page.getByRole('dialog').waitFor({state:'detached'});
+    await page.locator('.settings-footer .saved').waitFor();
+    await page.getByRole('button',{name:'返回下载列表',exact:true}).first().click();
     await page.getByRole('button',{name:'导出',exact:true}).click();
     assert.ok(await page.evaluate(()=>window.__qaCalls.some(c=>c.command==='export_tasks')));
     await page.evaluate(async () => { const {getToasts,dismissToast} = await import('/src/toast.ts'); getToasts().forEach(toast => dismissToast(toast.id)); });
@@ -182,7 +286,7 @@ async function mock(context) {
     await preview.goto(url);
     await preview.locator('.empty h3').waitFor();
     await preview.screenshot({animations:'disabled',path:path.join(output,'empty.png')});
-    await preview.getByRole('button',{name:'新建下载',exact:true}).first().click();
+    await preview.locator('.entry-more-btn').click();
     assert.equal(await preview.getByRole('button',{name:'添加并开始',exact:true}).isDisabled(),true);
     await preview.keyboard.press('Escape');
     const enContext = await browser.newContext({locale:'en-US',viewport:{width:860,height:540},colorScheme:'light'});
@@ -193,6 +297,26 @@ async function mock(context) {
     await english.locator('.row').first().waitFor();
     await english.screenshot({animations:'disabled',path:path.join(output,'english.png')});
     assert.equal(await english.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+    await english.setViewportSize({width:440,height:380});
+    await english.goto(new URL('download-confirm.html',url).href);
+    await english.waitForFunction(()=>!!window.__wakeBrowser);
+    await english.evaluate(() => {
+      window.__browserQueue.push(
+        {id:87, browser:true, dir:'D:\\Downloads', files:[{url:'https://example.org/'+ 'long-'.repeat(60) +'.zip'}]},
+        {id:88, browser:true, dir:'D:\\Articles', files:[{url:'https://example.org/post',filename:'post.md'}],can_probe:false,can_defer:false}
+      );
+      window.__wakeBrowser({payload:null});
+    });
+    await english.getByRole('button',{name:'Check file info'}).click();
+    await english.getByText(/Could not get file info/).waitFor();
+    assert.ok(await english.getByRole('button',{name:'Start download'}).isEnabled());
+    assert.ok(await english.evaluate(()=>document.documentElement.scrollWidth<=innerWidth && document.querySelector('.modal-actions').getBoundingClientRect().bottom<=innerHeight));
+    await english.getByRole('button',{name:'Cancel'}).click();
+    await english.getByText('post.md').waitFor();
+    assert.equal(await english.getByRole('button',{name:'Download later'}).count(),0);
+    assert.equal(await english.getByRole('button',{name:'Check file info'}).count(),0);
+    await english.keyboard.press('Escape');
+    await english.getByRole('dialog').waitFor({state:'detached'});
     assert.deepEqual(errors,[]);
     console.log('PASS: task navigation, filtering, sorting, search, range selection, quick and custom downloads, multiline paste, partial failures, folder selection, details, settings, export, live speed/ETA, shortcuts, themes, responsive layout, English, 10000-task virtualization.');
   } finally { await browser.close(); }

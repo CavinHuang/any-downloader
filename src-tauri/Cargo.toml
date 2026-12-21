@@ -38,11 +38,12 @@ dl-filename.workspace = true
 anyhow.workspace = true
 zip.workspace = true
 
+[dev-dependencies]
+dl-testserver.workspace = true
+tempfile.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
 windows-sys = { version = "0.59", features = [
     "Win32_System_Power",
 ] }
-
-[dev-dependencies]
-tempfile.workspace = true

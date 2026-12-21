@@ -132,6 +132,14 @@ async fn nm_shim(origin: Option<String>) -> anyhow::Result<()> {
             break;
         };
 
+        // 兼容仍发 task.add + task.start 的旧扩展。桌面端只返回 pending，
+        // 不分配任务 id，后续 start 无法绕过确认。CLI 请求不经过此处。
+        let payload = if origin.is_some() {
+            mark_browser_add(payload)
+        } else {
+            payload
+        };
+
         // 取可用连接，失败回 app_not_running
         if conn.is_none() {
             match dl_ipc::connect(&pipe).await {
@@ -179,6 +187,27 @@ async fn nm_shim(origin: Option<String>) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn mark_browser_add(payload: Vec<u8>) -> Vec<u8> {
+    #[derive(serde::Deserialize)]
+    struct Method<'a> {
+        method: &'a str,
+    }
+    if matches!(
+        serde_json::from_slice(&payload),
+        Ok(Method {
+            method: "task.add" | "task.add_content"
+        })
+    ) {
+        if let Ok(mut request) = serde_json::from_slice::<ipc::Request>(&payload) {
+            if let Some(params) = request.params.as_object_mut() {
+                params.insert("from_browser".into(), true.into());
+                return serde_json::to_vec(&request).unwrap_or(payload);
+            }
+        }
+    }
+    payload
 }
 
 async fn write_nm_error<W: tokio::io::AsyncWrite + Unpin>(

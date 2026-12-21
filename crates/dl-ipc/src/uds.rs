@@ -13,7 +13,11 @@ pub fn default_socket_path() -> PathBuf {
     dl_engine::data_dir().join("ipc.sock")
 }
 
-pub async fn serve(engine: Engine, path: &Path) -> io::Result<()> {
+pub async fn serve(
+    engine: Engine,
+    path: &Path,
+    confirm: Option<crate::ConfirmHandler>,
+) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
         #[cfg(unix)]
@@ -28,8 +32,9 @@ pub async fn serve(engine: Engine, path: &Path) -> io::Result<()> {
     loop {
         let (stream, _) = listener.accept().await?;
         let engine = engine.clone();
+        let confirm = confirm.clone();
         tokio::spawn(async move {
-            if let Err(e) = ipc::serve_connection(&engine, stream).await {
+            if let Err(e) = ipc::serve_connection(&engine, stream, confirm).await {
                 tracing::warn!(error = %e, "ipc connection failed");
             }
         });

@@ -874,17 +874,19 @@ ${env.contentEl.outerHTML}
         async run() {
           const dir = await collectionDir(env.title);
           const resp = await nm(
-            "task.add_content",
+            "task.confirm",
             {
-              filename: `${env.baseName}.doc`,
-              mime: "application/msword",
-              content: ADL.actionBuildWordHtml(env),
+              documents: [{
+                filename: `${env.baseName}.doc`,
+                mime: "application/msword",
+                content: ADL.actionBuildWordHtml(env),
+                source_url: env.pageUrl,
+              }],
               dir: dir || undefined,
-              source_url: env.pageUrl,
             },
             20000
           );
-          toast(resp && resp.ok ? `Word 已保存${dir ? ` → ${env.title}/` : ""}` : "保存失败（主程序未运行？）");
+          toast(resp?.ok ? "已发送，请在桌面端确认保存 Word 文档" : "发送失败，请检查桌面端");
         },
       },
       {

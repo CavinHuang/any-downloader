@@ -123,13 +123,17 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, payload: &[u8]) -> st
 }
 
 /// 单连接服务循环：读请求 → dispatch → 写响应，直到对端关闭。
-pub(crate) async fn serve_connection<S>(engine: &Engine, mut stream: S) -> std::io::Result<()>
+pub(crate) async fn serve_connection<S>(
+    engine: &Engine,
+    mut stream: S,
+    confirm: Option<crate::ConfirmHandler>,
+) -> std::io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     while let Some(payload) = read_request(&mut stream).await? {
         let response = match serde_json::from_slice::<Request>(&payload) {
-            Ok(req) => dispatch(engine, req).await,
+            Ok(req) => route(engine, req, confirm.as_ref()).await,
             Err(e) => Response::simple_err(0, "bad_request", e.to_string()),
         };
         let out = serde_json::to_vec(&response)
@@ -174,6 +178,39 @@ fn task_response(id: u64, r: Res<Task>) -> Response {
 
 fn bad_params(id: u64, e: serde_json::Error) -> Response {
     Response::simple_err(id, "bad_params", e.to_string())
+}
+
+pub(crate) async fn route(
+    engine: &Engine,
+    req: Request,
+    confirm: Option<&crate::ConfirmHandler>,
+) -> Response {
+    let legacy = matches!(req.method.as_str(), "task.add" | "task.add_content")
+        && req.params["from_browser"] == true
+        && confirm.is_some();
+    if req.v != PROTOCOL_VERSION || (!legacy && req.method != "task.confirm") {
+        return dispatch(engine, req).await;
+    }
+    let Some(confirm) = confirm else {
+        return Response::simple_err(req.id, "confirmation_unavailable", "desktop app required");
+    };
+    let params = if legacy {
+        let key = if req.method == "task.add" {
+            "downloads"
+        } else {
+            "documents"
+        };
+        serde_json::json!({ "dir": req.params.get("dir"), (key): [req.params] })
+    } else {
+        req.params
+    };
+    match serde_json::from_value(params) {
+        Ok(batch) => match confirm(batch) {
+            Ok(()) => Response::ok(req.id, serde_json::json!({ "pending": true })),
+            Err(e) => Response::simple_err(req.id, "confirmation_failed", e),
+        },
+        Err(e) => bad_params(req.id, e),
+    }
 }
 
 pub async fn dispatch(engine: &Engine, req: Request) -> Response {
@@ -372,6 +409,43 @@ pub async fn dispatch(engine: &Engine, req: Request) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn browser_requests_wait_for_approval_without_creating_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine = Engine::open(&dir.path().join("t.db")).await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let handler: crate::ConfirmHandler = std::sync::Arc::new(move |batch| {
+            tx.send(batch).unwrap();
+            Ok(())
+        });
+        let item = serde_json::json!({
+            "url":"https://example.org/v.mp4", "filename":"demo.mp4",
+            "headers":{"Referer":"https://example.org/"}, "from_browser":true
+        });
+        for (method, params) in [
+            ("task.confirm", serde_json::json!({"downloads":[item]})),
+            ("task.add", item),
+        ] {
+            let req = Request {
+                v: PROTOCOL_VERSION,
+                id: 8,
+                method: method.into(),
+                params,
+            };
+            let response = route(&engine, req, Some(&handler)).await;
+            assert_eq!(
+                response.result.unwrap(),
+                serde_json::json!({"pending":true})
+            );
+            let batch = rx.try_recv().unwrap();
+            assert_eq!(
+                batch.downloads[0].headers.as_ref().unwrap()["Referer"],
+                "https://example.org/"
+            );
+            assert!(engine.list_tasks(None).await.unwrap().is_empty());
+        }
+    }
 
     #[test]
     fn frame_roundtrip_bounds() {

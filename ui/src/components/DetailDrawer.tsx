@@ -230,6 +230,11 @@ export function DetailDrawer({
         <div className="dialog-header"><div className="eyebrow">{t("detailEyebrow")}</div><button className="icon-button" onClick={onClose} aria-label={t("close")}><Icon name="close" /></button></div>
         <div className={`detail-file-icon file-badge ${categoryOf(task)}`}><Icon name={categoryOf(task) as IconName} size={30} /></div>
         <h3 className="detail-title">{label}</h3>
+        {(active || task.status === "paused" || task.status === "waiting_retry") && (
+          <button onClick={() => api.showProgress(task.id).catch(e => setErrLine(String(e)))}>
+            <Icon name="download" size={15} />{t("showProgress")}
+          </button>
+        )}
 
         {(active || (total != null && total > 0 && task.status !== "done")) && (
           <div className="detail-live">
