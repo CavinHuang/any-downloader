@@ -104,7 +104,7 @@ export function AddDialog({
   const [baselineDir, setBaselineDir] = useState("");
 
   const dirty =
-    urls !== "" ||
+    urls !== initialUrls ||
     filename !== "" ||
     checksum !== "" ||
     mirrorText !== "" ||

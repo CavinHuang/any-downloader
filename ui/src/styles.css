@@ -1096,3 +1096,33 @@ code { font: 11px/1.6 Consolas, monospace; }
   background: var(--panel);
 }
 .speed-trend-svg { width: 100%; height: 64px; display: block; }
+
+.browser-files { max-height: 24vh; overflow: auto; margin: 0; padding: 0; list-style: none; background: var(--bg); border: 1px solid var(--border); border-radius: var(--r-md); }
+.browser-files li { display: flex; gap: 10px; padding: 11px 13px; align-items: center; }
+.browser-files li + li { border-top: 1px solid var(--border); }
+.browser-files svg { color: var(--accent-ink); }
+.browser-files div { min-width: 0; }
+.browser-files strong, .browser-files span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.browser-files span { color: var(--muted); font-size: 12px; user-select: text; }
+.browser-files strong { font-weight: 600; }
+.confirm-window { height: 100%; display: flex; flex-direction: column; background: var(--panel); }
+.confirm-body { flex: 1; min-height: 0; overflow: auto; padding: 20px 26px 16px; }
+.confirm-window .dialog-description { margin: 4px 0 14px; }
+.confirm-window .browser-files { max-height: 34vh; }
+.confirm-window .browser-files li { padding: 12px 14px; gap: 13px; }
+.confirm-file-options { display: grid; grid-template-columns: minmax(0, 1fr) 30%; gap: 14px; }
+.confirm-file-options select { height: 41px; }
+.confirm-window label { margin: 13px 0 5px; }
+.confirm-window .confirm-remember { display: flex; align-items: center; gap: 7px; cursor: pointer; width: fit-content; }
+.confirm-remember input { width: 15px; height: 15px; margin: 0; }
+.file-lookup { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; min-height: 30px; margin-top: 6px; color: var(--muted); font-size: 12px; }
+.file-lookup strong { color: var(--text); }
+.file-lookup span { overflow-wrap: anywhere; }
+.file-lookup button { color: var(--accent-ink); padding: 2px 0; border: 0; min-height: 26px; gap: 5px; }
+.file-lookup button:hover { text-decoration: underline; background: transparent; }
+.file-lookup .resume-ok { display: inline-flex; align-items: center; gap: 3px; color: var(--ok-ink); }
+.confirm-window .modal-actions { margin: 0; padding: 14px 26px; flex-shrink: 0; }
+.confirm-window .modal-actions button { min-width: 80px; }
+.confirm-window .error { margin: 8px 0 0; }
+.show-progress { padding: 0; min-height: 0; background: transparent; border: 0; color: var(--accent-ink); }
+.show-progress:hover { text-decoration: underline; }

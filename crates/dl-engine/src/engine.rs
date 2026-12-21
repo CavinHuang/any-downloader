@@ -27,6 +27,15 @@ pub struct QueueStatus {
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EngineEvent {
+    /// 只在成品首次落盘时发出。改名或调优先级也会刷新 Done 状态，不能重复执行完成动作。
+    Completed {
+        task_id: String,
+    },
+    /// 每次用户启动只通知一次，内部重试和协议切换不重复唤起进度窗。
+    Started {
+        task_id: String,
+        label: String,
+    },
     Progress {
         task_id: String,
         downloaded: u64,
@@ -54,6 +63,7 @@ struct RunControl {
     queue_order: Arc<AtomicI64>,
     order: u64,
     external: Arc<AtomicBool>,
+    limiter: dl_throttle::Limiter,
     /// true = 立即/插队开始，跳过 max_concurrent 与 queue_paused 门禁。
     bypass_limit: Arc<AtomicBool>,
 }
@@ -66,6 +76,8 @@ pub struct Engine {
     events: broadcast::Sender<EngineEvent>,
     runs: Arc<Mutex<HashMap<String, RunControl>>>,
     limiter: dl_throttle::Limiter,
+    // Some(0) 显式不限速。未设覆盖时沿用全局设置中的单任务默认值。
+    task_rates: Arc<Mutex<HashMap<String, u64>>>,
     /// 全局限速实时覆盖（B/s，0 = 不覆盖；错峰时段外限速用，设置值之上的临时值）。
     global_override: Arc<AtomicU64>,
     sequence: Arc<AtomicU64>,
@@ -128,6 +140,7 @@ impl Engine {
             events,
             runs: Arc::new(Mutex::new(HashMap::new())),
             limiter: dl_throttle::Limiter::unlimited(),
+            task_rates: Default::default(),
             global_override: Arc::new(AtomicU64::new(0)),
             sequence: Arc::new(AtomicU64::new(0)),
             max_concurrent: Arc::new(AtomicUsize::new(initial_max)),
@@ -168,6 +181,7 @@ impl Engine {
 
     pub(crate) fn task_limiter(
         &self,
+        id: &str,
         global: Option<u64>,
         task: Option<u64>,
     ) -> dl_throttle::Limiter {
@@ -177,7 +191,41 @@ impl Engine {
             .load(std::sync::atomic::Ordering::Relaxed);
         let global = if o > 0 { Some(o) } else { global };
         self.limiter.set_global_rate(global);
-        self.limiter.with_task(task)
+        let runs = self.runs.lock().unwrap();
+        let Some(run) = runs.get(id) else {
+            return self.limiter.with_task(task);
+        };
+        run.limiter.set_task_rate(self.task_rate(id).or(task));
+        run.limiter.clone()
+    }
+
+    pub fn task_rate(&self, id: &str) -> Option<u64> {
+        self.task_rates.lock().unwrap().get(id).copied()
+    }
+
+    pub async fn set_task_rate(&self, id: &str, rate: Option<u64>) -> Res<()> {
+        let default = self
+            .get_setting("task_bps")
+            .await?
+            .and_then(|v| v.parse().ok());
+        let runs = self.runs.lock().unwrap();
+        let run = runs.get(id).ok_or_else(|| {
+            DownloadError::new(ErrorKind::InvalidParams, "download is not running")
+        })?;
+        if run.external.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(DownloadError::new(
+                ErrorKind::InvalidParams,
+                "external download cannot change rate while running",
+            ));
+        }
+        let mut rates = self.task_rates.lock().unwrap();
+        if let Some(value) = rate {
+            rates.insert(id.into(), value);
+        } else {
+            rates.remove(id);
+        }
+        run.limiter.set_task_rate(rate.or(default));
+        Ok(())
     }
 
     /// 设置全局限速实时覆盖（B/s；0 = 清除覆盖，回到设置值）。
@@ -219,6 +267,13 @@ impl Engine {
         if task.proxy.is_some() {
             opts.proxy = task.proxy.clone();
         }
+        self.emit(EngineEvent::Started {
+            task_id: id.to_string(),
+            label: task
+                .filename
+                .clone()
+                .unwrap_or_else(|| task.url.split(['?', '#']).next().unwrap_or_default().into()),
+        });
         let engine = self.clone();
         let id = id.to_string();
         tokio::spawn(async move {
@@ -417,6 +472,7 @@ impl Engine {
                     }
                     None => {
                         let c = RunControl {
+                            limiter: self.limiter.with_task(None),
                             token: CancellationToken::new(),
                             cancel_requested: Arc::new(AtomicBool::new(false)),
                             done: Arc::new(Notify::new()),
@@ -459,7 +515,13 @@ impl Engine {
         control: RunControl,
     ) -> Res<Task> {
         let result = self.drive_attempts(id, opts, &control).await;
-        self.runs.lock().unwrap().remove(id);
+        {
+            let mut runs = self.runs.lock().unwrap();
+            runs.remove(id);
+            if !matches!(&result, Ok(task) if task.status == TaskStatus::Paused) {
+                self.task_rates.lock().unwrap().remove(id);
+            }
+        }
         control.done.notify_waiters();
         self.queue_notify.notify_waiters();
         if self.auto_schedule.load(Ordering::Relaxed) && !self.queue_paused.load(Ordering::Relaxed)
@@ -636,7 +698,16 @@ impl Engine {
         Ok(out)
     }
 
-    pub async fn create_task(&self, mut c: CreateTask) -> Res<Task> {
+    pub async fn create_task(&self, c: CreateTask) -> Res<Task> {
+        self.create_with_status(c, TaskStatus::Queued).await
+    }
+
+    // 直接以暂停态入库，避免自动接棒调度器在“稍后下载”落库和暂停之间启动传输。
+    pub async fn create_paused_task(&self, c: CreateTask) -> Res<Task> {
+        self.create_with_status(c, TaskStatus::Paused).await
+    }
+
+    async fn create_with_status(&self, mut c: CreateTask, status: TaskStatus) -> Res<Task> {
         // 迅雷 / 快车 / QQ 旋风链接透明解包（参照 Ghost-Downloader-3 WrappedLinkPack）
         if let Some(unwrapped) = dl_net::interstitial::unwrap_wrapped_link(&c.url) {
             c.url = unwrapped;
@@ -755,33 +826,7 @@ impl Engine {
             }
             _ => None,
         };
-        // URL 特征启发：.m3u8/.m3u 直链自动归为 HLS（驱动内清单探测确认）；
-        // YouTube/X/Bilibili/TikTok 归为 yt-dlp 托管（风控/签名/动态清单由
-        // yt-dlp 应对，识别域名清单见 ytdlp_task::is_ytdlp_host）
-        let kind = c.kind.or_else(|| {
-            let host_ok = url::Url::parse(&c.url)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
-                .map(|h| crate::ytdlp_task::is_ytdlp_host(&h))
-                .unwrap_or(false);
-            if host_ok {
-                return Some(TaskKind::Ytdlp);
-            }
-            url::Url::parse(&c.url).ok().and_then(|u| {
-                u.path_segments().and_then(|mut it| {
-                    it.next_back().and_then(|s| {
-                        let low = s.to_ascii_lowercase();
-                        if low.ends_with(".m3u8") || low.ends_with(".m3u") {
-                            Some(TaskKind::Hls)
-                        } else if low.ends_with(".mpd") {
-                            Some(TaskKind::Dash)
-                        } else {
-                            None
-                        }
-                    })
-                })
-            })
-        });
+        let kind = c.kind.unwrap_or_else(|| Self::kind_for_url(&parsed));
         let format = c
             .format
             .as_deref()
@@ -808,8 +853,8 @@ impl Engine {
             etag: None,
             last_modified: None,
             mime: None,
-            kind: kind.unwrap_or(TaskKind::Http),
-            status: TaskStatus::Queued,
+            kind,
+            status,
             priority: c.priority.unwrap_or(0),
             queue_order: now,
             headers_ref: None,
@@ -832,7 +877,7 @@ impl Engine {
         self.db.insert_task(task.clone()).await?;
         self.emit(EngineEvent::StateChanged {
             task_id: task.id.clone(),
-            status: TaskStatus::Queued,
+            status,
         });
         self.queue_notify.notify_waiters();
         Ok(task)
@@ -984,11 +1029,8 @@ impl Engine {
         if let Err(e) = self.db.index_content(&task.id, title, &c.content).await {
             tracing::warn!(task = %task.id, error = %e, "content index failed (search unavailable for this task)");
         }
-        // GUI 列表靠事件刷新；内容任务无状态迁移，直接广播终态
-        self.emit(EngineEvent::StateChanged {
-            task_id: task.id.clone(),
-            status: TaskStatus::Done,
-        });
+        // 内容任务没有中间状态，直接广播终态。
+        self.emit_transition(&task.id, TaskStatus::Done);
         Ok(task)
     }
 
@@ -1525,6 +1567,7 @@ impl Engine {
         }
         let deleted = self.db.delete_task(id).await?;
         if deleted {
+            self.task_rates.lock().unwrap().remove(id);
             // 尽力清理产物残留：journal / HLS 临时目录 / .dlpart（绝不触碰成品）
             let _ = std::fs::remove_file(self.journal_dir().join(format!("{id}.dlctrl")));
             let _ = std::fs::remove_dir_all(self.root.join("dl-tmp").join(id));
@@ -1557,11 +1600,21 @@ impl Engine {
             ));
         }
         self.db.update_status(id, to, error).await?;
-        self.emit(EngineEvent::StateChanged {
-            task_id: id.to_string(),
-            status: to,
-        });
+        if to == TaskStatus::Canceled {
+            self.task_rates.lock().unwrap().remove(id);
+        }
+        self.emit_transition(id, to);
         self.require(id).await
+    }
+
+    fn emit_transition(&self, id: &str, status: TaskStatus) {
+        self.emit(EngineEvent::StateChanged {
+            task_id: id.into(),
+            status,
+        });
+        if status == TaskStatus::Done {
+            self.emit(EngineEvent::Completed { task_id: id.into() });
+        }
     }
 
     pub(crate) async fn record_downloaded(&self, id: &str, bytes: u64) -> Res<()> {
@@ -1579,9 +1632,28 @@ impl Engine {
         self.db.update_kind(id, kind).await
     }
 
+    /// 确认窗口和建任务共用协议识别，避免把视频页面或播放列表的长度当成文件大小。
+    pub fn kind_for_url(url: &url::Url) -> TaskKind {
+        if url.host_str().is_some_and(crate::ytdlp_task::is_ytdlp_host) {
+            return TaskKind::Ytdlp;
+        }
+        let path = url.path().to_ascii_lowercase();
+        if path.ends_with(".m3u8") || path.ends_with(".m3u") {
+            TaskKind::Hls
+        } else if path.ends_with(".mpd") {
+            TaskKind::Dash
+        } else {
+            TaskKind::Http
+        }
+    }
+
     /// 自动分类目录：按 URL 扩展名归类（设置 auto_categorize=on 时生效）。
-    fn category_for(url: &str) -> Option<&'static str> {
-        let path = url::Url::parse(url).ok()?.path().to_ascii_lowercase();
+    pub fn category_for(url: &str) -> Option<&'static str> {
+        Self::category_for_name(url::Url::parse(url).ok()?.path())
+    }
+
+    pub fn category_for_name(name: &str) -> Option<&'static str> {
+        let path = name.to_ascii_lowercase();
         let ext = path.rsplit('.').next()?;
         Some(match ext {
             "mp4" | "mkv" | "webm" | "avi" | "mov" | "wmv" | "flv" | "m4v" | "ts" | "m3u8"
@@ -1679,6 +1751,7 @@ mod tests {
     #[tokio::test]
     async fn create_content_task_writes_file_and_marks_done() {
         let env = test_engine().await;
+        let mut events = env.engine.subscribe();
         // 必须显式指定目录：缺省目录解析会落到系统下载目录（真实用户目录）
         let dir = env._dir.path().join("out");
         env.engine
@@ -1711,6 +1784,16 @@ mod tests {
         // 列表可见（GUI 任务面板来源）
         let list = env.engine.list_tasks(Some(TaskStatus::Done)).await.unwrap();
         assert!(list.iter().any(|x| x.id == t.id));
+        // 已完成任务的元数据刷新不应再次触发完成弹窗和自动动作。
+        env.engine.set_priority(&t.id, 1).await.unwrap();
+        env.engine.rename_task(&t.id, "renamed.html").await.unwrap();
+        let mut completions = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            if let EngineEvent::Completed { task_id } = event {
+                completions.push(task_id);
+            }
+        }
+        assert_eq!(completions, vec![t.id]);
     }
 
     #[tokio::test]

@@ -1,7 +1,9 @@
+import { fmtBytes } from "./format";
+export { fmtBytes };
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
-import { api, isActive, listenBrowserSniffEvents, listenEngineEvents, QueueStatus, Task, TaskStatus } from "./api";
+import { api, type DownloadSummary, isActive, listenBrowserSniffEvents, listenEngineEvents, QueueStatus, Task, TaskStatus } from "./api";
 import { classifyInputUrl, extractLinksFromText } from "./utils/urlDetect";
 
 // 剪贴板事件监听（复用 tauri event 通道）
@@ -176,6 +178,15 @@ export function App() {
       store.applyEvent(ev);
       if (ev.type === "state_changed") refreshQueue();
     }).catch(() => () => {});
+    const unsubmitted = listen<DownloadSummary>("downloads-submitted", ({ payload }) => {
+      const { ok, duplicate, failed, error } = payload;
+      void store.refresh();
+      const summary = t("addSummary").replace("{ok}", String(ok))
+        .replace("{dup}", String(duplicate)).replace("{fail}", String(failed));
+      const notice = payload.later && !duplicate && !failed
+        ? t("browserDeferred").replace("{n}", String(ok)) : summary;
+      showToast(error || notice, failed ? "error" : duplicate || error ? "warn" : "success");
+    }).catch(() => () => {});
     const unclip = listenEngineEventsClip((payload) => {
       const url = payload?.url;
       if (!url || seenClips.current.has(url)) return;
@@ -223,6 +234,7 @@ export function App() {
       clearInterval(speedTimer);
       unlisten.then((f) => f());
       unclip.then((f) => f());
+      unsubmitted.then((f) => f());
     };
   }, [inTauri]);
 
@@ -557,10 +569,8 @@ export function App() {
     const url = clipItem.url;
     setClipBusy(true);
     try {
-      const task = await api.addTask({ url });
-      await api.startDownload(task.id);
-      setClipItem(null);
-      store.refresh();
+      const skipped = await api.requestDownload([url]);
+      if (skipped?.length === 0) setClipItem(current => current?.url === url ? null : current);
     } catch (e) {
       const msg = String(e);
       const dup = msg.includes("task_exists");
@@ -626,28 +636,10 @@ export function App() {
     }
     setQuickBusy(true);
     try {
-      const singleImmediate = startImmediately && urls.length === 1;
-      const results = await Promise.allSettled(urls.map(async url => {
-        const task = await api.addTask({ url });
-        if (singleImmediate) {
-          await api.startDownload(task.id);
-        }
-      }));
-      const failedUrls = urls.filter((_, index) => results[index].status === "rejected");
-      const ok = results.length - failedUrls.length;
-      if (startImmediately && urls.length > 1 && ok > 0) {
-        await api.startQueue().catch(() => {});
-      }
-      setDraftUrl(failedUrls.join(" "));
-      if (ok > 0) { setFilter("all"); setCatFilter("all"); setSearch(""); }
-      const duplicate = results.filter(result => result.status === "rejected" && String(result.reason).includes("task_exists")).length;
-      if (!startImmediately && ok > 0 && failedUrls.length === 0) {
-        showToast(t("queuedAutoN").replace("{n}", String(ok)), "success");
-      } else {
-        showToast(t("addSummary").replace("{ok}", String(ok)).replace("{dup}", String(duplicate)).replace("{fail}", String(failedUrls.length - duplicate)), failedUrls.length ? "warn" : "success");
-      }
-      const error = results.find(result => result.status === "rejected" && !String(result.reason).includes("task_exists"));
-      if (error?.status === "rejected") showToast(String(error.reason), "error");
+      const skipped = await api.requestDownload(urls, !startImmediately);
+      if (skipped === null) return;
+      setDraftUrl(current => current === draftUrl ? skipped.map(i => urls[i]).join(" ") : current);
+      if (skipped.length < urls.length) { setFilter("all"); setCatFilter("all"); setSearch(""); }
       setQueueSt(await api.queueStatus().catch(() => null));
       await store.refresh();
     } catch (error) {
@@ -774,7 +766,7 @@ export function App() {
                 }
               }} placeholder={t("quickLinkPlaceholder")} />
               <button type="button" className="entry-queue-btn" disabled={quickBusy || !draftUrl.trim()} onClick={() => void quickSubmit(false)}>{t("addToQueue")}</button>
-              <button className="primary" type="submit" disabled={quickBusy || !draftUrl.trim()}><Icon name="download" size={15} />{t(quickBusy ? "addingTasks" : "downloadNow")}</button>
+              <button className="primary" type="submit" disabled={quickBusy || !draftUrl.trim()}><Icon name="download" size={15} />{t(quickBusy ? "awaitingConfirm" : "downloadNow")}</button>
               <button type="button" className="entry-more-btn" onClick={openAdd} title={t("downloadOptions")}>{t("moreOptions")}</button>
             </form>
           </section>
@@ -917,15 +909,4 @@ export function App() {
 
 export function fmtSpeed(bps: number): string {
   return `${fmtBytes(bps)}/s`;
-}
-
-export function fmtBytes(n: number): string {
-  const u = ["B", "KB", "MB", "GB", "TB"];
-  let i = 0;
-  let v = n;
-  while (v >= 1024 && i < u.length - 1) {
-    v /= 1024;
-    i += 1;
-  }
-  return `${v.toFixed(i ? 1 : 0)} ${u[i]}`;
 }

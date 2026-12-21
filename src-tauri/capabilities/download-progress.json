@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "download-progress",
+  "description": "下载进度、窗口标题及后台下载",
+  "windows": ["download-progress"],
+  "permissions": ["core:event:default", "core:window:allow-set-title", "core:window:allow-hide"]
+}

@@ -382,6 +382,47 @@ async fn content_range_mismatch_retries_and_stays_correct() {
 }
 
 #[tokio::test]
+async fn changing_a_running_tasks_rate_unblocks_all_workers() {
+    let data = make_data(2 * 1024 * 1024, 17);
+    let server = Server::start(Source::mem(data.clone()), ServerOptions::default()).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let engine = new_engine(&tmp).await;
+    engine
+        .set_setting("default_dir", out.path().to_str().unwrap())
+        .await
+        .unwrap();
+    engine.set_setting("task_bps", "1024").await.unwrap();
+    let task = add_task(&engine, &server.url()).await;
+    let mut events = engine.subscribe();
+    engine.start(&task.id).await.unwrap();
+    assert!(
+        matches!(events.recv().await.unwrap(), dl_engine::EngineEvent::Started { task_id, .. } if task_id == task.id)
+    );
+    let wait = |status| {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            wait_status(&engine, &task.id, status),
+        )
+    };
+    wait(TaskStatus::Downloading).await.unwrap();
+    engine.set_task_rate(&task.id, Some(2048)).await.unwrap();
+    engine.pause(&task.id).await.unwrap();
+    wait(TaskStatus::Paused).await.unwrap();
+    engine.resume(&task.id).await.unwrap();
+    wait(TaskStatus::Downloading).await.unwrap();
+    assert_eq!(engine.task_rate(&task.id), Some(2048));
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    engine.set_task_rate(&task.id, Some(0)).await.unwrap();
+    wait(TaskStatus::Done).await.unwrap();
+    assert_eq!(
+        engine.get_setting("task_bps").await.unwrap().as_deref(),
+        Some("1024")
+    );
+    assert_eq!(std::fs::read(out.path().join("file")).unwrap(), data);
+}
+
+#[tokio::test]
 async fn throttle_limits_throughput() {
     init_log();
     let data = make_data(2 * 1024 * 1024, 3); // 2MiB @ 512KB/s ≈ 3.5s

@@ -1066,6 +1066,7 @@ dependencies = [
  "dl-model",
  "dl-net",
  "dl-remote",
+ "dl-testserver",
  "dl-ytdlp",
  "reqwest 0.12.28",
  "serde",

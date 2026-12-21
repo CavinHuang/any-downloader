@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Anything Downloader",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "identifier": "com.anythingdownloader.app",
   "build": {
     "frontendDist": "../ui/dist",
@@ -16,6 +16,42 @@
         "height": 720,
         "minWidth": 860,
         "minHeight": 540
+      },
+      {
+        "label": "download-confirm",
+        "url": "download-confirm.html",
+        "title": "Anything Downloader",
+        "width": 600,
+        "height": 476,
+        "minWidth": 440,
+        "minHeight": 380,
+        "center": true,
+        "visible": false,
+        "focus": false
+      },
+      {
+        "label": "download-progress",
+        "url": "download-progress.html",
+        "title": "Anything Downloader",
+        "width": 680,
+        "height": 640,
+        "minWidth": 490,
+        "minHeight": 420,
+        "center": true,
+        "visible": false,
+        "focus": false
+      },
+      {
+        "label": "download-complete",
+        "url": "download-complete.html",
+        "title": "Anything Downloader",
+        "width": 526,
+        "height": 276,
+        "minWidth": 440,
+        "minHeight": 240,
+        "center": true,
+        "visible": false,
+        "focus": false
       }
     ],
     "security": {

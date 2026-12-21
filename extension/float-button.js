@@ -436,34 +436,8 @@ input[type="checkbox"] { accent-color: ${t.accent}; margin: 0; flex: none; }
           try {
             const pr = await chrome.runtime.sendMessage({ type: "adapter-push", urls });
             if (pr && pr.ok) {
-              // 反馈带落点目录（文章合集模式）；部分失败时如实报 N/M
-              const partial =
-                pr.total && pr.pushed < pr.total ? `/${pr.total}` : "";
-              push.textContent = `已添加 ${pr.pushed}${partial} 项下载任务${pr.dir ? ` → ${pr.dir}/` : ""}`;
-              if (pr.docTaskId && !foot.querySelector(".open-doc")) {
-                // 「打开文章」= task.open 打开排版 HTML（浏览器内直接预览导出效果）
-                const open = document.createElement("button");
-                open.type = "button";
-                open.className = "open-doc";
-                open.textContent = "打开文章";
-                open.addEventListener("click", async () => {
-                  open.disabled = true;
-                  try {
-                    const result = await chrome.runtime.sendMessage({ type: "nm", method: "task.open", params: { id: pr.docTaskId } });
-                    if (!result?.ok) throw new Error(pushErrText(result));
-                  } catch (error) { showPanelError("打开文章失败：" + errText(error), 6000); }
-                  finally { open.disabled = false; }
-                });
-                foot.append(open);
-              }
-              // 成功留足查看时间（8s），不再 1.6s 抢关
-              if (partial) {
-                showPanelError("部分资源未添加，请检查下载任务后重试。", 0);
-                push.disabled = false;
-                push.textContent = "重试选中资源";
-              } else {
-                panelTimer = setTimeout(() => { if (panelHost) closePanel(false); }, 8000);
-              }
+              push.textContent = `已发送 ${pr.pushed} 项，请在桌面端确认`;
+              panelTimer = setTimeout(() => { if (panelHost) closePanel(false); }, 8000);
             } else {
               // F3：失败带原因、停留 ≥6s 或至用户关闭；按钮转「重试」，面板不抢关
               showPanelError("下载失败：" + pushErrText(pr), 6000);

@@ -13,6 +13,7 @@ export interface Task {
   last_modified: string | null;
   mime: string | null;
   kind: "http" | "hls" | "dash" | "ytdlp" | "content";
+  file_size?: number | null;
   status: TaskStatus;
   priority: number;
   queue_order?: number;
@@ -279,7 +280,74 @@ const running = new Set([
 
 export const isActive = (s: TaskStatus) => running.has(s);
 
+export interface DownloadSummary {
+  later: boolean;
+  ok: number;
+  duplicate: number;
+  failed: number;
+  error: string | null;
+}
+
+export interface BrowserDownload {
+  queue: boolean;
+  browser: boolean;
+  id: number;
+  files: { url: string; filename: string | null }[];
+  dir: string;
+  categorize: boolean;
+  can_probe: boolean;
+  can_defer: boolean;
+  category: string | null;
+  folders: Record<string, string>;
+  remembered: string[];
+}
+
+interface ConfirmationOptions {
+  later: boolean;
+  category?: string;
+  remember?: boolean;
+}
+
+export interface CompletedFile {
+  id: string;
+  filename: string;
+  dir: string;
+  size: number | null;
+}
+
+export interface Completion {
+  action: "inherit" | "none" | "open_folder";
+  notify: boolean;
+  auto_close: boolean;
+}
+
+export interface ProgressSnapshot {
+  task: Task;
+  rate: number | null;
+  default_rate: number;
+  completion: Completion;
+}
+
+export interface ProgressTargets {
+  selected: string | null;
+  tasks: { id: string; label: string }[];
+}
+
 export const api = {
+  completedFiles: () => invoke<CompletedFile[]>("completed_files"),
+  dismissCompleted: (id?: string) => invoke<void>("dismiss_completed", { id: id ?? null }),
+  showProgress: (id: string) => invoke<void>("show_progress", { id }),
+  progressTargets: () => invoke<ProgressTargets>("progress_targets"),
+  progressSnapshot: (id: string) => invoke<ProgressSnapshot | null>("progress_snapshot", { id }),
+  setProgressRate: (id: string, rate: number | null) => invoke<void>("set_progress_rate", { id, rate }),
+  setCompletion: (id: string, options: Completion) => invoke<void>("set_progress_completion", { id, options }),
+  requestDownload: (urls: string[], queue = false) => invoke<number[] | null>("request_download", { urls, queue }),
+  pendingBrowserDownload: () => invoke<BrowserDownload | null>("pending_browser_download"),
+  probePendingDownload: (id: number) => invoke<ProbeInfo>("probe_pending_download", { id }),
+  resolveBrowserDownload: (id: number, accept: boolean, dir?: string, filename?: string, options?: ConfirmationOptions) =>
+    invoke<DownloadSummary>(
+      "resolve_browser_download", { id, accept, dir, filename, options }
+    ),
   listTasks: (status?: string) =>
     invoke<Task[]>("list_tasks", { status: status ?? null }),
   tasksUpdatedSince: (sinceMs: number) =>
@@ -316,7 +384,7 @@ export const api = {
   getSystemProxy: () => invoke<string | null>("get_system_proxy"),
   defaultDownloadDir: () => invoke<string>("default_download_dir"),
   revealTask: (id: string) => invoke<void>("reveal_task", { id }),
-  openTask: (id: string) => invoke<void>("open_task", { id }),
+  openTask: (id: string, expectedFilename?: string) => invoke<void>("open_task", { id, expectedFilename }),
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
   getAutostart: () => invoke<boolean>("get_autostart"),
   setAutostart: (enable: boolean) => invoke<void>("set_autostart", { enable }),

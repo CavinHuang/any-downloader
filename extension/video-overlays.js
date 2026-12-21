@@ -1,7 +1,7 @@
 // 视频悬浮下载按钮 —— 任意站点的 <video> 右上角 ⬇ 浮标。
 // 鼠标移入视频区域 → 右上角浮现下载按钮，单击 = 后台智能解析（站点适配器 >
 // 视频直链 > 本页嗅探记录 > yt-dlp 页面托管，见 core.js pickVideoSource）推送
-// 桌面端「即建即下」。
+// 桌面端确认后开始下载。
 // 样式隔离与 float-button.js 同款：closed Shadow DOM + 构造式样式表（防宿主页
 // CSP 与样式污染；shadow 内 <style> 受 style-src 约束会整块失效）；宿主
 // position:fixed + z-index 2147483646，仅按钮本体 pointer-events:auto。
@@ -434,15 +434,7 @@
     const ok = !!(resp && resp.ok);
     setState(ok ? "ok" : "err");
     if (ok) {
-      showToast(
-        resp.exists
-          ? "任务已存在"
-          : !startNow
-            ? "已加入下载队列"
-            : resp.via === "ytdlp"
-              ? "已添加视频下载任务"
-              : "已创建下载任务"
-      );
+      showToast(resp.exists ? "任务已存在" : "已发送，请在桌面端确认下载");
     } else {
       showToast(ERR_TEXT[(resp && resp.error) || ""] || "下载任务添加失败，请重试");
     }

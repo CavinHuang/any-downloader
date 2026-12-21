@@ -39,7 +39,8 @@ async function mock(context, offline = false) {
           if(message.type==='scan-page') return {ok:true,added:0,total:window.__items.length,items:window.__items};
           if(message.type==='adapter-resolve' && window.__directMode) return {ok:false,error:'unsupported_site'};
           if(message.type==='adapter-resolve') return {ok:true,resources:[{url:'https://example.com/resolved.mp4',filename:'resolved.mp4'}]};
-          if(message.type==='push') return window.__resourceFail===message.rec.url ? {ok:false,error:'app_not_running'} : {ok:true,started:true};
+          if(message.type==='push-batch') return message.items.some(item=>window.__resourceFail===item.url) ? {ok:false,error:'app_not_running'} : {ok:true,pending:true};
+          if(message.type==='push') return window.__resourceFail===message.rec.url ? {ok:false,error:'app_not_running'} : {ok:true,pending:true};
           if(message.type==='nm' && message.method==='task.pause' && window.__taskError) return {ok:false,error:{code:'network_error',message:'测试操作失败'}};
           if(message.type==='nm' && message.method==='task.list') return {ok:!window.__offline,result:window.__tasks || [
             {id:'1',filename:'山野之间 · A quiet film.mp4',url:items[0].url,status:'downloading',kind:'http',total_bytes:892000000,downloaded_bytes:561000000,updated_at:3},
@@ -81,7 +82,7 @@ async function shot(page, name, fullPage=false) {
     assert.equal(await page.locator('#batchbar').isVisible(),true);
     await shot(page,'popup-selection');
     await page.locator('#sel-push').click();
-    assert.ok((await page.locator('#download-result').textContent()).includes('已添加 1 项'));
+    assert.ok((await page.locator('#download-result').textContent()).includes('已发送 1 项'));
     await page.evaluate(()=>window.__resourceFail=window.__items[1].url);
     await page.locator('#list .item input').nth(0).check();
     await page.locator('#list .item input').nth(1).check();
@@ -89,8 +90,9 @@ async function shot(page, name, fullPage=false) {
     await page.locator('#tab-res').click();
     assert.equal(await page.locator('#batchbar').isVisible(),true,'selected resources persist across tabs');
     await page.locator('#sel-push').click();
-    await page.waitForFunction(()=>document.querySelector('#download-result').textContent.includes('失败 1 项'));
-    assert.equal(await page.locator('#sel-n').textContent(),'1','keep failed resource selected');
+    await page.waitForFunction(()=>document.querySelector('#download-result').textContent.includes('发送失败 2 项'));
+    assert.equal(await page.locator('#sel-n').textContent(),'2','keep failed batch selected');
+    assert.ok(await page.evaluate(()=>window.__calls.some(call=>call.type==='push-batch' && call.items.length===2)));
     await page.evaluate(()=>window.__resourceFail=null);
     await page.locator('#sel-push').click();
     await page.waitForFunction(()=>document.querySelector('#batchbar').classList.contains('hidden'));
@@ -107,7 +109,7 @@ async function shot(page, name, fullPage=false) {
     await shot(page,'popup-preferences');
     await page.locator('#btn-settings-close').focus();
     await page.keyboard.press('Shift+Tab');
-    assert.equal(await page.locator('#set-video-overlay').evaluate(el=>el===document.activeElement),true);
+    assert.equal(await page.locator('#set-prefix-title').evaluate(el=>el===document.activeElement),true);
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('#btn-settings').evaluate(el=>el===document.activeElement),true);
     await page.locator('#tab-tasks').click();
@@ -129,7 +131,7 @@ async function shot(page, name, fullPage=false) {
     await page.locator('#tab-res').click();
     await page.locator('#paste-input').fill('https://example.com/share');
     await page.locator('#paste-input').press('Enter');
-    await page.waitForFunction(()=>document.querySelector('#paste-result').textContent.includes('已添加'));
+    await page.waitForFunction(()=>document.querySelector('#paste-result').textContent.includes('已发送'));
     await page.evaluate(()=>window.__directMode=true);
     await page.locator('#paste-input').fill('https://files.example.com/direct.zip');
     await page.locator('#paste-input').press('Enter');
@@ -137,7 +139,7 @@ async function shot(page, name, fullPage=false) {
     await page.evaluate(()=>window.__resourceFail='https://files.example.com/offline.zip');
     await page.locator('#paste-input').fill('https://files.example.com/offline.zip');
     await page.locator('#paste-input').press('Enter');
-    await page.waitForFunction(()=>document.querySelector('#paste-result').textContent.includes('失败 1 项'));
+    await page.waitForFunction(()=>document.querySelector('#paste-result').textContent.includes('下载失败'));
     assert.equal(await page.locator('#paste-input').inputValue(),'https://files.example.com/offline.zip');
     await page.locator('#btn-sync').click();
     assert.equal(await page.evaluate(()=>window.__openedOptions),true);
@@ -218,7 +220,7 @@ async function shot(page, name, fullPage=false) {
     assert.equal(await floating.evaluate(()=>window.__qaRoots[0].querySelector('.push').disabled),false);
     await floating.evaluate(()=>window.__pushFail=false);
     await floating.evaluate(()=>window.__qaRoots[0].querySelector('.push').click());
-    await floating.waitForFunction(()=>window.__qaRoots[0].querySelector('.push').textContent.includes('已添加'));
+    await floating.waitForFunction(()=>window.__qaRoots[0].querySelector('.push').textContent.includes('已发送'));
     assert.ok(!(await floating.evaluate(()=>window.__qaRoots[0].querySelector('.push').textContent)).includes('已保存'));
     await floating.keyboard.press('Escape');
     await floating.getByRole('button',{name:'Anything Downloader · 文章',exact:true}).click();
@@ -250,7 +252,7 @@ async function shot(page, name, fullPage=false) {
     await video.waitForFunction(()=>window.__videoRoots[0].querySelector('.toast').textContent.includes('主程序未运行'));
     await video.evaluate(()=>window.__videoFail=false);
     await video.evaluate(()=>window.__videoRoots[0].querySelector('button').click());
-    await video.waitForFunction(()=>window.__videoRoots[0].querySelector('.toast').textContent.includes('已创建下载任务'));
+    await video.waitForFunction(()=>window.__videoRoots[0].querySelector('.toast').textContent.includes('确认下载'));
     await shot(video,'video-download');
     await video.emulateMedia({colorScheme:'dark'});
     await shot(video,'video-download-dark');
@@ -263,6 +265,7 @@ async function shot(page, name, fullPage=false) {
     const selectHighlight = async () => {
       await highlights.evaluate(()=>{
         const paragraph=document.querySelector('p');
+        paragraph.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));
         const range=document.createRange(); range.selectNodeContents(paragraph);
         const selection=window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
         paragraph.dispatchEvent(new MouseEvent('mouseup',{bubbles:true}));

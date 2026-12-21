@@ -49,7 +49,7 @@ impl Bucket {
 #[derive(Clone, Debug, Default)]
 pub struct Limiter {
     global: Arc<Mutex<Option<Bucket>>>,
-    task: Option<Arc<Mutex<Bucket>>>,
+    task: Arc<Mutex<Option<Bucket>>>,
 }
 
 impl Limiter {
@@ -68,11 +68,21 @@ impl Limiter {
     }
 
     pub fn with_task(&self, rate: Option<u64>) -> Self {
-        Self {
+        let limiter = Self {
             global: self.global.clone(),
-            task: rate
-                .filter(|r| *r > 0)
-                .map(|r| Arc::new(Mutex::new(Bucket::new(r, TASK_BURST.max(r / 2))))),
+            task: Default::default(),
+        };
+        limiter.set_task_rate(rate);
+        limiter
+    }
+
+    /// All workers of one download share this bucket, including when switching
+    /// between an unlimited rate and a finite rate during a transfer.
+    pub fn set_task_rate(&self, rate: Option<u64>) {
+        let rate = rate.filter(|r| *r > 0);
+        let mut bucket = self.task.lock().unwrap();
+        if bucket.as_ref().map(|b| b.rate_bps) != rate {
+            *bucket = rate.map(|r| Bucket::new(r, TASK_BURST.max(r / 2)));
         }
     }
 
@@ -105,7 +115,7 @@ impl Limiter {
         // Take both budgets under their locks; refund either successful take
         // when the other budget cannot yet satisfy the request.
         let mut global = self.global.lock().unwrap();
-        let mut task = self.task.as_ref().map(|b| b.lock().unwrap());
+        let mut task = self.task.lock().unwrap();
         let g_short = match global.as_mut() {
             Some(b) => {
                 let got = b.take(want);
@@ -159,6 +169,20 @@ impl Limiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_limit_is_shared_by_workers_but_not_other_downloads() {
+        let root = Limiter::unlimited();
+        let one = root.with_task(None);
+        let worker = one.clone();
+        let other = root.with_task(None);
+        one.set_task_rate(Some(1));
+        assert!(worker.try_acquire(TASK_BURST).is_none());
+        assert!(worker.try_acquire(1).is_some());
+        assert!(other.try_acquire(1).is_none());
+        one.set_task_rate(None);
+        assert!(worker.try_acquire(1).is_none());
+    }
 
     #[tokio::test]
     async fn limits_to_configured_rate() {

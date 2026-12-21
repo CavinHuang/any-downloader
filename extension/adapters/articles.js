@@ -1,7 +1,7 @@
 // 文章适配器（articles）—— code-box 能力集成（docs/MEDIA-ADAPTERS.md §11）：
 //   多站点文章正文提取 → ①排版 HTML（自包含模板 + 保留节点内联样式/高亮 class）
 //   ② Markdown（ADL.turndown）两个 document 资源 + ③ 文章图片直链清单。
-// 图片与文档都经现有管线：图片推送引擎下载；文档经 task.add_content 落盘。
+// 图片与文档一起发送到桌面端，确认后下载图片并保存文档。
 // 站点选择器来源：code-box contents/*.tsx（2026-10 校对），每站给 fallback 链防改版。
 (() => {
   // —— 站点表。root = 导出范围（含标题/作者时导出保留），content = 正文（缺省 = root）。
@@ -450,7 +450,7 @@
 
       const out = [];
 
-      // ① Markdown 文档（唯一文档产物；background 走 task.add_content）
+      // ① Markdown 文档（唯一文档产物）
       out.push({
         url: pageUrl + "#adl-doc-md",
         kind: "document",

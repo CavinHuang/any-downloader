@@ -19,7 +19,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, watch, RwLock};
 
-use crate::ipc::{dispatch, Request, Response, MAX_REQUEST_BYTES};
+use crate::ipc::{route, Request, Response, MAX_REQUEST_BYTES};
 
 pub const DEFAULT_BRIDGE_PORT: u16 = 14371;
 const MAX_SNIFF_ITEMS: usize = 100;
@@ -89,6 +89,7 @@ enum ReportPayload {
 #[derive(Clone)]
 pub struct BridgeState {
     pub engine: Engine,
+    confirm: Option<crate::ConfirmHandler>,
     pub port: u16,
     token: Arc<RwLock<Option<String>>>,
     items: Arc<Mutex<VecDeque<BrowserSniffItem>>>,
@@ -104,6 +105,7 @@ impl BridgeState {
             .filter(|s| !s.is_empty());
         Self {
             engine,
+            confirm: None,
             port,
             token: Arc::new(RwLock::new(clean_token)),
             items: Arc::new(Mutex::new(VecDeque::new())),
@@ -199,9 +201,20 @@ pub struct HttpBridgeServer {
 
 impl HttpBridgeServer {
     pub async fn start(engine: Engine, port: u16, token: Option<String>) -> std::io::Result<Self> {
+        Self::start_with_confirmation(engine, port, token, None).await
+    }
+    pub async fn start_with_confirmation(
+        engine: Engine,
+        port: u16,
+        token: Option<String>,
+        confirm: Option<crate::ConfirmHandler>,
+    ) -> std::io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", port)).await?;
         let actual_port = listener.local_addr()?.port();
-        let state = Arc::new(BridgeState::new(engine, actual_port, token));
+        let state = Arc::new(BridgeState {
+            confirm,
+            ..BridgeState::new(engine, actual_port, token)
+        });
         let (tx, rx) = watch::channel(false);
         tokio::spawn(accept_loop(listener, state.clone(), rx));
         Ok(Self {
@@ -421,7 +434,7 @@ async fn handle_conn(mut stream: TcpStream, state: Arc<BridgeState>) -> std::io:
         ("POST", "/rpc") => {
             state.touch_seen();
             let resp = match serde_json::from_slice::<Request>(&req.body) {
-                Ok(rpc_req) => dispatch(&state.engine, rpc_req).await,
+                Ok(rpc_req) => route(&state.engine, rpc_req, state.confirm.as_ref()).await,
                 Err(e) => Response::simple_err(0, "bad_request", e.to_string()),
             };
             let out = serde_json::to_vec(&resp).unwrap_or_else(|_| b"{}".to_vec());

@@ -1,0 +1,23 @@
+.complete-window { height: 100%; background: var(--panel); display: flex; flex-direction: column; }
+.complete-window main { flex: 1; overflow: auto; min-height: 0; padding: 19px 22px 12px; }
+.complete-window header { display: flex; align-items: center; gap: 10px; margin-bottom: 15px; }
+.complete-window h2 { font-size: 19px; font-weight: 600; }
+.complete-check { display: grid; place-items: center; width: 30px; height: 30px; color: var(--ok-ink); background: var(--ok-soft); border-radius: 50%; }
+.complete-check svg { stroke-width: 2.4; }
+.complete-count { margin-left: auto; color: var(--muted); }
+.complete-file { display: grid; grid-template-columns: 36px minmax(0,1fr); align-items: center; gap: 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border); padding: 12px 14px; }
+.complete-file strong, .complete-dir bdi { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: text; }
+.complete-file strong { font-weight: 600; font-size: 15px; }
+.complete-file select { padding: 3px 7px; font-size: 14px; }
+.complete-file span { display: block; font-size: 12px; margin-top: 2px; color: var(--muted); }
+.complete-dir { display: flex; gap: 13px; margin-top: 12px; }
+.complete-dir span { color: var(--muted); flex-shrink: 0; }
+.complete-error { margin-top: 5px; color: var(--err-ink); overflow-wrap: anywhere; font-size: 12px; }
+.complete-window .modal-actions { flex-shrink: 0; margin: 0; padding: 14px 22px; }
+.complete-window .modal-actions button { min-width: 72px; font-size: 13px; }
+@media (max-height: 255px) {
+  .complete-window main { padding-top: 10px; }
+  .complete-window header { margin-bottom: 9px; }
+  .complete-file { padding: 8px 12px; }
+  .complete-window .modal-actions { padding-block: 10px; }
+}

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "download-confirm",
+  "description": "独立下载确认窗口的事件与目录选择",
+  "windows": ["download-confirm"],
+  "permissions": ["core:event:default", "dialog:allow-open", "dialog:allow-message"]
+}
