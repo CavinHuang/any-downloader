@@ -187,6 +187,52 @@ async fn live_playlist_reroutes_to_ytdlp() {
 }
 
 #[tokio::test]
+async fn pause_interrupts_stalled_segment_and_saves_completed_count() {
+    use tokio::time::{sleep, timeout, Duration};
+
+    // 第二个分片只接受连接，不返回响应。暂停不应依赖服务器超时。
+    let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = stalled.local_addr().unwrap();
+    let playlist = format!(
+        "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nfirst.ts\n#EXTINF:1,\nhttp://{addr}/slow.ts\n#EXT-X-ENDLIST\n"
+    );
+    let files = std::collections::HashMap::from([
+        ("/list.m3u8".into(), playlist.into_bytes()),
+        ("/first.ts".into(), ts_packet(1)),
+    ]);
+    let server = Server::start(Source::mem_map(files), ServerOptions::default()).unwrap();
+    let db = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let engine = engine_in(&db).await;
+    let task = engine
+        .create_task(CreateTask::of(server.url().replace("/file", "/list.m3u8")))
+        .await
+        .unwrap();
+    let first = db.path().join("dl-tmp").join(&task.id).join("0");
+    let download = engine.download(&task.id, hls_opts(&out));
+    tokio::pin!(download);
+    let ready = async {
+        let (connection, _) = stalled.accept().await.unwrap();
+        while !first.exists() {
+            sleep(Duration::from_millis(10)).await;
+        }
+        connection
+    };
+    let _connection = tokio::select! {
+        result = &mut download => panic!("download ended before pause: {result:?}"),
+        conn = timeout(Duration::from_secs(5), ready) => conn.expect("segments did not start"),
+    };
+    engine.pause(&task.id).await.unwrap();
+    let paused = timeout(Duration::from_secs(1), download)
+        .await
+        .expect("pause blocked on the stalled segment")
+        .unwrap();
+    assert_eq!(paused.status, TaskStatus::Paused);
+    let saved = engine.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(saved.downloaded_bytes, 1);
+}
+
+#[tokio::test]
 async fn partial_segments_resume_without_refetch() {
     use std::sync::atomic::AtomicUsize;
 

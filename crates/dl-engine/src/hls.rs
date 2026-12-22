@@ -437,7 +437,7 @@ pub(crate) async fn phase(ctx: Arc<Ctx>) -> Result<(), DriveErr> {
 
     // 进度上报（字节速率 + 分片计数），随任务取消/结束自动退出（防任务泄漏）
     let prog_cancel = ctx.cancel.child_token();
-    {
+    let reporter = {
         let ectx = ctx.clone();
         let eshared = shared.clone();
         let p_cancel = prog_cancel.clone();
@@ -481,8 +481,8 @@ pub(crate) async fn phase(ctx: Arc<Ctx>) -> Result<(), DriveErr> {
                     break;
                 }
             }
-        });
-    }
+        })
+    };
 
     // 分片 worker 池（共享 HTTP/1.1 连接池避免单连接 HTTP/2 阻塞）
     let hls_client = dl_net::build_pooled_worker_client(ctx.opts.proxy.as_deref(), WORKERS)
@@ -507,11 +507,17 @@ pub(crate) async fn phase(ctx: Arc<Ctx>) -> Result<(), DriveErr> {
         let _ = h.await;
     }
     prog_cancel.cancel();
+    // 等待最后一次定期写入结束，避免旧计数覆盖暂停快照或下一轮进度。
+    let _ = reporter.await;
 
     if let Some(kind) = shared.take_fatal() {
         return Err(DriveErr::Fatal(kind, "segment download failed".into()));
     }
     if ctx.cancel.is_cancelled() {
+        let done = shared.done_count.load(Ordering::Relaxed);
+        if let Err(err) = ctx.engine.record_downloaded(&ctx.task_id, done).await {
+            tracing::warn!(task = %ctx.task_id, %err, "failed to save paused HLS progress");
+        }
         return Err(DriveErr::Paused); // 分片文件已持久化，续传零成本
     }
     if shared.restart.load(Ordering::Relaxed) {
@@ -636,7 +642,11 @@ async fn hls_worker(
             }
             let _ = std::fs::remove_file(&final_path);
         }
-        match download_one(&ctx, &client, &segs[idx as usize], &final_path, &key_cache).await {
+        let result = tokio::select! {
+            _ = ctx.cancel.cancelled() => return,
+            result = download_one(&ctx, &client, &segs[idx as usize], &final_path, &key_cache) => result,
+        };
+        match result {
             Ok(len) => {
                 shared.done_count.fetch_add(1, Ordering::Relaxed);
                 shared.bytes.fetch_add(len, Ordering::Relaxed);
