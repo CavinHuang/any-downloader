@@ -4,6 +4,7 @@
 pub mod client_conn;
 pub mod http_bridge;
 pub mod ipc;
+pub mod native;
 
 #[cfg(windows)]
 pub mod pipe;

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, isActive, Task } from "../api";
 import { fmtBytes, fmtSpeed } from "../App";
-import { ROW_H } from "../const";
 import { formatTaskError, t, transferStatus } from "../i18n";
 import { store } from "../store";
 import { showToast } from "../toast";
@@ -11,6 +10,7 @@ import { Icon, IconName } from "./Icon";
 
 export function TaskRow({
   task,
+  rowHeight,
   onDetail,
   selected,
   onToggleSelect,
@@ -20,6 +20,7 @@ export function TaskRow({
   onQueueChanged,
 }: {
   task: Task;
+  rowHeight: number;
   onDetail: () => void;
   /** 是否被批量选择选中（App 持有选中集合，行内只受控渲染） */
   selected: boolean;
@@ -80,7 +81,7 @@ export function TaskRow({
   return (
     <div
       className={`row task-${task.status}${flash ? " err-flash" : ""}${selected ? " selected" : ""}`}
-      style={{ height: ROW_H }}
+      style={{ height: rowHeight }}
       title={t("doubleClickHint")}
       onDoubleClick={onDetail}
     >
@@ -134,7 +135,7 @@ export function TaskRow({
             </span>
           )}
           <span className="pct">
-            {isStream && total
+            {task.status === "done" && !isStream ? fmtBytes(total || task.downloaded_bytes) : isStream && total
               ? `${downloaded || 0}/${total} ${t("segsUnit")}`
               : total
                 ? `${fmtBytes(downloaded || 0)} / ${fmtBytes(total)}`
@@ -216,7 +217,7 @@ export function TaskRow({
       <fieldset className="c-actions" disabled={busy} aria-busy={busy} onClick={(e) => e.stopPropagation()}>
         {active ? (
           <>
-            <ActionBtn icon="pause" label={t("pause")} onClick={guard(() => api.pauseTask(task.id))} />
+            <ActionBtn primary icon="pause" label={t("pause")} onClick={guard(() => api.pauseTask(task.id))} />
             <ActionBtn
               icon="clock"
               label={t("moveToQueue")}
@@ -227,13 +228,13 @@ export function TaskRow({
                 showToast(t(q?.paused ? "movedToQueuePaused" : "movedToQueue"), "info");
               })}
             />
-            <ActionBtn icon="close" label={t("cancel")} onClick={guard(() => api.cancelTask(task.id))} />
+            <ActionBtn icon="close" label={t("cancel")} onClick={guard(async () => { if (window.confirm(t("progressCancel"))) await api.cancelTask(task.id); })} />
             <ActionBtn icon="more" label={t("detail")} onClick={onDetail} />
           </>
         ) : task.status === "done" ? (
           <>
             {/* A1：完成态固定 [打开][文件夹][详情]，行内 ≤3；删除统一收进详情抽屉 */}
-            <ActionBtn icon="external" label={t("open")} onClick={openFile} />
+            <ActionBtn primary icon="external" label={t("open")} onClick={openFile} />
             <ActionBtn
               icon="folder"
               label={t("openFolder")}
@@ -343,6 +344,7 @@ function ActionBtn({
       disabled={disabled}
     >
       <Icon name={icon} size={16} />
+      {primary && <span>{label}</span>}
     </button>
   );
 }

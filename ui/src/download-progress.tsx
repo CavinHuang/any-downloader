@@ -1,3 +1,4 @@
+import "./theme";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { listen } from "@tauri-apps/api/event";

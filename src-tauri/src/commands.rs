@@ -1069,7 +1069,9 @@ pub async fn check_app_update(
     upd_state: State<'_, AppUpdateState>,
 ) -> Result<Option<serde_json::Value>, String> {
     let proxy = state.engine.effective_proxy().await.map_err(str_err)?;
-    let mut builder = app.updater_builder();
+    let mut builder = app
+        .updater_builder()
+        .timeout(std::time::Duration::from_secs(20));
     if dl_net::is_direct_proxy(proxy.as_deref()) {
         builder = builder.no_proxy();
     } else if let Some(p) = proxy {
@@ -1088,28 +1090,21 @@ pub async fn check_app_update(
 #[tauri::command]
 pub async fn install_app_update(
     app: tauri::AppHandle,
+    state: State<'_, AppState>,
     upd_state: State<'_, AppUpdateState>,
 ) -> Result<(), String> {
-    let update = upd_state
-        .0
-        .lock()
-        .await
-        .take()
-        .ok_or_else(|| "no pending update".to_string())?;
-    let mut downloaded: u64 = 0;
-    update
-        .download_and_install(
-            |chunk_len, content_len| {
-                downloaded += chunk_len as u64;
-                let _ = app.emit(
-                    "app-update-progress",
-                    serde_json::json!({ "downloaded": downloaded, "total": content_len }),
-                );
-            },
-            || {},
-        )
-        .await
-        .map_err(|e| e.to_string())
+    let mut pending = upd_state.0.lock().await;
+    let update = pending.as_ref().ok_or("no pending update")?;
+    crate::app_update::install(&state.engine, update, |downloaded, total| {
+        let _ = app.emit(
+            "app-update-progress",
+            serde_json::json!({ "downloaded": downloaded, "total": total }),
+        );
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    *pending = None;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1158,25 +1153,19 @@ pub async fn detect_network_ip(state: State<'_, AppState>) -> Result<serde_json:
         "custom" => raw_proxy,
         _ => None,
     };
-    let proxy_active = display_proxy.is_some();
+    let mut report =
+        dl_net::diagnostics::report(effective.as_deref(), display_proxy.as_deref()).await?;
+    report["proxy_mode"] = effective_mode.into();
+    Ok(report)
+}
 
-    let (active_res, direct_res) = if proxy_active {
-        let (a, d) = tokio::join!(
-            dl_net::diag::detect_ip(effective.as_deref()),
-            dl_net::diag::detect_ip(Some(dl_net::DIRECT_PROXY)),
-        );
-        (a, Some(d))
-    } else {
-        (dl_net::diag::detect_ip(effective.as_deref()).await, None)
-    };
-
-    Ok(serde_json::json!({
-        "proxy_mode": effective_mode,
-        "effective_proxy": display_proxy,
-        "active": active_res.as_ref().ok(),
-        "active_error": active_res.as_ref().err().map(|e| e.to_string()),
-        "direct": direct_res.and_then(|r| r.ok()),
-    }))
+#[tauri::command]
+pub async fn test_service(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<serde_json::Value, String> {
+    let proxy = state.engine.effective_proxy().await.map_err(str_err)?;
+    dl_net::diagnostics::service(&id, proxy.as_deref()).await
 }
 
 #[tauri::command]

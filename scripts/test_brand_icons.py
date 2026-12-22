@@ -2,7 +2,7 @@
 """Dependency-free regression checks for Anything Downloader desktop brand icons."""
 from pathlib import Path
 import struct
-import hashlib
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -56,5 +56,9 @@ while p < len(icns):
     parts.append(part)
     p += size
 assert p == len(icns) and b"ic10" in parts and b"icp4" in parts
-assert (ROOT / "branding/ad-forest.svg").read_text().count("<svg") == 1
+assert (ROOT / "branding/flight.svg").read_text().count("<svg") == 1
+for a, b in [("branding/ad-logo-source.png", "src-tauri/icons/app-source-1024.png"),
+             ("ui/public/brand-mark.png", "extension/icons/128.png"),
+             ("ui/public/brand-mark.png", "landing/assets/icon-128.png")]:
+    assert (ROOT / a).read_bytes() == (ROOT / b).read_bytes()
 print(f"AD icon regression checks passed: {len(parts)} macOS frames, 7 Windows ICO frames, RGBA PNGs")

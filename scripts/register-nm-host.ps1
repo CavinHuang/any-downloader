@@ -1,14 +1,14 @@
 # 注册 Native Messaging Host（开发环境，Windows）。
 # 用户级注册（HKCU），无需管理员；Chrome 与 Edge 一起注册。
 #
-# 注意：dl-app（桌面端）v0.4.3 起启动时会自动注册并指向同目录 dl-server.exe，
+# 注意：dl-app（桌面端）启动时会自动注册，使用自身的无控制台入口，
 # 本脚本仅在需要取消注册、或绕开 GUI 显式刷新时使用。
 #
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File scripts\register-nm-host.ps1
 #   powershell ... -Unregister   # 取消注册
 #
-# 前置：cargo build --release（需要 target\release\dl-server.exe 已存在）
+# 前置：cargo build --release（需要 target\release\dl-app.exe 已存在）
 # 扩展 ID 由 manifest.json 的 key 固定为 jeigecniniligfiigmmanjeiaooiiomc。
 
 param(
@@ -18,7 +18,7 @@ param(
 $ErrorActionPreference = "Stop"
 $HostName = "anything_dl"
 $ExtensionId = "jeigecniniligfiigmmanjeiaooiiomc"
-$Exe = Join-Path $PSScriptRoot "..\target\release\dl-server.exe"
+$Exe = Join-Path $PSScriptRoot "..\target\release\dl-app.exe"
 
 if ($Unregister) {
     foreach ($k in @(
@@ -31,7 +31,7 @@ if ($Unregister) {
 }
 
 if (-not (Test-Path $Exe)) {
-    Write-Error "dl-server.exe not found. Run: cargo build --release"
+    Write-Error "dl-app.exe not found. Run: cargo build --release"
 }
 $Exe = (Resolve-Path $Exe).Path
 

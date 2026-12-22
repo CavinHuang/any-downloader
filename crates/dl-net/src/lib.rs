@@ -2,6 +2,7 @@
 
 pub mod client;
 pub mod diag;
+pub mod diagnostics;
 pub mod interstitial;
 pub mod page_sniff;
 pub mod probe;

@@ -83,7 +83,7 @@ fn parse_ipsb_json(v: &serde_json::Value, latency_ms: u64) -> Option<IpInfo> {
         .map(|x| format!("AS{x}"));
     Some(IpInfo {
         ip,
-        country: non_empty_str(v.get("country")),
+        country: non_empty_str(v.get("country_code")).or_else(|| non_empty_str(v.get("country"))),
         region: non_empty_str(v.get("region")),
         city: non_empty_str(v.get("city")),
         isp: non_empty_str(v.get("isp")).or_else(|| non_empty_str(v.get("organization"))),
@@ -118,7 +118,7 @@ fn parse_ipinfo_json(v: &serde_json::Value, latency_ms: u64) -> Option<IpInfo> {
     })
 }
 
-fn parse_ipip_json(v: &serde_json::Value, latency_ms: u64) -> Option<IpInfo> {
+pub(crate) fn parse_ipip_json(v: &serde_json::Value, latency_ms: u64) -> Option<IpInfo> {
     let data = v.get("data")?;
     let ip = non_empty_str(data.get("ip"))?;
     let loc = data.get("location").and_then(|l| l.as_array());
@@ -171,6 +171,10 @@ impl IpProvider {
 
 /// 并发查询多个免费公开 IP 识别接口，返回最先成功的出口 IP 与归属信息。
 pub async fn detect_ip(proxy: Option<&str>) -> Res<IpInfo> {
+    detect_with(proxy, true).await
+}
+
+pub(crate) async fn detect_with(proxy: Option<&str>, include_domestic: bool) -> Res<IpInfo> {
     let client = crate::build_client(proxy)?;
     let providers = [
         IpProvider::Cloudflare,
@@ -180,6 +184,9 @@ pub async fn detect_ip(proxy: Option<&str>) -> Res<IpInfo> {
     ];
     let mut set = JoinSet::new();
     for p in providers {
+        if !include_domestic && matches!(p, IpProvider::IpipNet) {
+            continue;
+        }
         let cl = client.clone();
         set.spawn(async move {
             let t0 = Instant::now();
@@ -204,6 +211,9 @@ pub async fn detect_ip(proxy: Option<&str>) -> Res<IpInfo> {
     }
     while let Some(joined) = set.join_next().await {
         if let Ok(Some(info)) = joined {
+            if info.ip.parse::<std::net::IpAddr>().is_err() {
+                continue;
+            }
             set.abort_all();
             return Ok(info);
         }

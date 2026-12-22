@@ -1,12 +1,16 @@
 # 发布与自动更新（GitHub Releases 分发）
 
-桌面端基于 `tauri-plugin-updater` 实现自动更新，更新包以 GitHub Release 为分发源。
+桌面端通过 `tauri-plugin-updater` 检查版本和安装更新，通过 `dl-engine` 下载 GitHub Release 中的更新包。
+
+更新下载沿用应用的代理、并发、限速和重试设置，共享主机并发记录与全局限速。任务记录保存在内存中，文件写入独立临时目录，不进入用户队列。支持同一次更新中的分段重试，退出应用后重新下载。
+
+安装前使用内嵌公钥验证完整文件，并检查签名中受保护的 `version` 与清单版本一致。签名缺少版本或校验失败时停止安装。若变更仓库或分发域名，需同步调整 `src-tauri/src/app_update.rs` 中的来源检查。
 
 ## 分发链路
 
 ```
 main 合并版本号变更（或推送 tag v*）→ GitHub Actions（.github/workflows/release.yml）
-  → tauri build（NSIS 安装包 + updater 签名产物 *.nsis.zip / *.nsis.zip.sig）
+  → tauri build（三平台安装包、更新包和对应的 .sig 签名）
   → 创建 GitHub Release，上传安装包与 latest.json
   → 已安装客户端按 tauri.conf.json 的端点轮询：
     https://github.com/CavinHuang/any-downloader/releases/latest/download/latest.json

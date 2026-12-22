@@ -1057,6 +1057,7 @@ name = "dl-app"
 version = "0.2.7"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "dirs 5.0.1",
  "dl-engine",
@@ -1068,9 +1069,11 @@ dependencies = [
  "dl-remote",
  "dl-testserver",
  "dl-ytdlp",
+ "minisign-verify",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",

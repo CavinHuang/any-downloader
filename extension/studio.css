@@ -34,9 +34,8 @@ input:focus,textarea:focus,select:focus { border-color:var(--accent); }
 svg { flex-shrink:0; vertical-align:middle; }
 .hidden { display:none !important; }
  .brand { display:inline-flex; align-items:center; gap:9px; text-decoration:none; color:var(--text); font:600 19px/1.2 var(--font-editorial); letter-spacing:-.3px; }
-.brand-icon { width:32px; height:34px; display:flex; align-items:center; justify-content:center; background:#3779ec; color:#fff; border-radius:9px; flex:none; }
 .brand-name > span { display:block; margin-top:3px; font-size:9px; font-weight:400; letter-spacing:1.4px; opacity:.72; }
-.brand-mark { width:28px; height:28px; display:block; flex:none; object-fit:contain; }
+.brand-mark { width:34px; height:34px; display:block; flex:none; object-fit:contain; }
 
 .eyebrow { font:9px/1.8 Consolas,"Microsoft YaHei UI",monospace; letter-spacing:1.7px; color:var(--muted); }
 .icon-btn { width:30px; height:30px; min-height:30px; padding:0; border-color:transparent; background:transparent; }

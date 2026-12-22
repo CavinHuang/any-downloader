@@ -276,9 +276,7 @@ fn handle_conn(mut stream: TcpStream, state: &State) -> std::io::Result<()> {
             }
             let slice_len = end - a + 1;
             // 首个 Range 响应谎报 Content-Range 起点（+1000，仅头部；body 仍从 a 读）
-            let lie = state
-                .opts
-                .wrong_range_once
+            let lie = (slice_len > 1 && state.opts.wrong_range_once)
                 .then(|| state.range_lied.swap(true, Ordering::Relaxed))
                 .eq(&Some(false));
             let cr_start = if lie { a + 1000 } else { a };

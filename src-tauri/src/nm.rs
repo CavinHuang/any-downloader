@@ -1,10 +1,7 @@
 //! 浏览器扩展 NM（Native Messaging）通道注册。
 //!
-//! 桌面端每次启动把通道指向「当前 exe 同目录的 dl-server」：安装器布局、
-//! 便携目录、`cargo build --release` 产物目录都天然满足该布局，开发与生产
-//! 共用一套逻辑（`scripts/register-nm-host.ps1` 仅保留给取消注册用）。
-//!
-//! 平台语义（依 Chromium 源码 launch_context_posix.cc / chrome_paths.cc）：
+//! Windows uses the GUI executable as a stdio-only host. Other platforms
+//! use the adjacent dl-server binary.
 //! - Windows：manifest 放数据目录 nm/ 下，HKCU 注册表（Chrome/Edge）默认值
 //!   指向 manifest 路径；
 //! - macOS / Linux：清单直接写在各浏览器的 NativeMessagingHosts 目录——
@@ -18,10 +15,14 @@ const NM_HOST: &str = "anything_dl";
 /// 由 extension/manifest.json 的 key 固定，NM allowed_origins 依赖它。
 const EXTENSION_ID: &str = "jeigecniniligfiigmmanjeiaooiiomc";
 
-/// 注册 / 刷新 NM 通道。找不到相邻 dl-server 时跳过并返回 false。
+#[cfg(windows)]
+pub fn is_extension_origin(origin: &str) -> bool {
+    origin == format!("chrome-extension://{EXTENSION_ID}/")
+}
+
 pub fn ensure_registered() -> bool {
     let Some(server) = sidecar_server() else {
-        tracing::info!("nm: dl-server not found next to executable, skip register");
+        tracing::info!("nm: native messaging host not found, skip register");
         return false;
     };
     // NM manifest（Chrome 每次连接时重新解析，改后无需重启浏览器）
@@ -40,18 +41,12 @@ pub fn ensure_registered() -> bool {
     return register_posix(&body);
 }
 
-/// 当前 exe 同目录的 dl-server（dl-app 与 dl-server 始终同目录分发）。
 fn sidecar_server() -> Option<std::path::PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    let name = if cfg!(windows) {
-        "dl-server.exe"
-    } else {
-        "dl-server"
-    };
-    // absolute（而非 canonicalize）：Windows 上避免 \\?\ 前缀进 manifest
-    let p = std::path::absolute(dir.join(name)).ok()?;
-    p.is_file().then_some(p)
+    #[cfg(not(windows))]
+    let exe = exe.parent()?.join("dl-server");
+    let path = std::path::absolute(exe).ok()?;
+    path.is_file().then_some(path)
 }
 
 #[cfg(windows)]
