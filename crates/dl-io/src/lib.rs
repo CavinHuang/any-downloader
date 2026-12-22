@@ -33,8 +33,7 @@ const PREALLOC_LIMIT: u64 = 64 * 1024 * 1024 * 1024;
 pub enum Msg {
     /// 定位写一块。offset 为绝对文件偏移；同段内严格递增（worker 顺序流式）。
     Chunk { offset: u64, data: Vec<u8> },
-    /// 动态分段窃取：把 end == old_end 的活跃段在 split_at 处缩段，
-    /// 拆分为 [start, split_at) 与 [split_at, old_end)。必须先于新段的 Chunk 入队。
+    /// 按绝对偏移分段。不同 worker 的拆分消息可能乱序，但各自先于新段的 Chunk。
     SplitAt { old_end: u64, split_at: u64 },
     /// Sequential 模式：响应体正常结束。
     Eof,
@@ -281,10 +280,15 @@ fn writer_loop(
                 send_snap(downloaded, &segs, &mut last_snap, seg_done);
             }
             Msg::SplitAt { old_end, split_at } => {
+                // 子段可能比父段更早入队。按切点定位当前区间，保留已经建立的其他边界。
+                if split_at >= old_end {
+                    continue;
+                }
                 if let Some(idx) = segs
                     .iter()
-                    .position(|s| s.end == old_end && split_at > s.start && split_at < s.end)
+                    .position(|s| split_at > s.start && split_at < s.end)
                 {
+                    let end = segs[idx].end;
                     let old_cursor = segs[idx].cursor();
                     if old_cursor > split_at {
                         // 原 worker 的最后一块已越过 split_at：回退多计的字节，新段将从 split_at 覆盖写入
@@ -295,7 +299,7 @@ fn writer_loop(
                     segs[idx].end = split_at;
                     segs.push(Segment {
                         start: split_at,
-                        end: old_end,
+                        end,
                         written: 0,
                     });
                     send_snap(downloaded, &segs, &mut last_snap, true);

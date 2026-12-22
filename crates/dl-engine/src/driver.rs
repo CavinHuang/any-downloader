@@ -248,6 +248,8 @@ impl Shared {
 }
 
 struct ActiveSeg {
+    // A replacement must make durable progress before it can be replaced again.
+    handed_off: bool,
     start: u64,
     stop_at: Arc<AtomicU64>,
     cursor: Arc<AtomicU64>,
@@ -352,6 +354,7 @@ impl SegmentPlanner {
             g.active.insert(
                 id,
                 ActiveSeg {
+                    handed_off: false,
                     start: seg.start,
                     stop_at: stop_at.clone(),
                     cursor: cursor.clone(),
@@ -382,6 +385,7 @@ impl SegmentPlanner {
                 .iter()
                 .find(|(_, s)| {
                     s.start == a
+                        && !s.handed_off
                         && !s.receiving.load(Ordering::Acquire)
                         && s.assigned_at.elapsed() >= preempt_after
                         && s.stop_at.load(Ordering::Acquire) > a
@@ -408,6 +412,7 @@ impl SegmentPlanner {
                     g.active.insert(
                         id,
                         ActiveSeg {
+                            handed_off: true,
                             start: a,
                             stop_at: stop_at.clone(),
                             cursor: cursor.clone(),
@@ -475,6 +480,7 @@ impl SegmentPlanner {
                     g.active.insert(
                         id,
                         ActiveSeg {
+                            handed_off: false,
                             start: mid,
                             stop_at: stop_at.clone(),
                             cursor: cursor.clone(),
@@ -513,7 +519,10 @@ impl SegmentPlanner {
                 let stalled = a.assigned_at.elapsed() >= STRAGGLER_STALL
                     && now_ms.saturating_sub(lp) >= stall_ms;
                 let need_split = fpos > a.start;
-                if stalled && fpos < end && (!need_split || g.total_segments < MAX_PLANNER_SEGMENTS)
+                if stalled
+                    && (!a.handed_off || need_split)
+                    && fpos < end
+                    && (!need_split || g.total_segments < MAX_PLANNER_SEGMENTS)
                 {
                     Some((*aid, a.start, fpos, end))
                 } else {
@@ -548,6 +557,7 @@ impl SegmentPlanner {
                 g.active.insert(
                     id,
                     ActiveSeg {
+                        handed_off: true,
                         start: fpos,
                         stop_at: stop_at.clone(),
                         cursor: cursor.clone(),
@@ -1234,10 +1244,11 @@ impl Drop for WorkerCountGuard {
 
 async fn wait_all_workers_done(shared: &Shared) {
     loop {
+        let done = shared.workers_done.notified();
         if shared.live_workers.load(Ordering::Acquire) == 0 {
             return;
         }
-        shared.workers_done.notified().await;
+        done.await;
     }
 }
 
@@ -1446,11 +1457,7 @@ async fn download_segmented(
     let all_result = tokio::select! {
         biased;
         r = &mut all_rx => Some(r),
-        _ = wait_all_workers_done(&shared) => {
-            tokio::time::timeout(Duration::from_millis(500), &mut all_rx)
-                .await
-                .ok()
-        }
+        _ = wait_all_workers_done(&shared) => None,
     };
     sup_cancel.cancel();
 
@@ -1467,27 +1474,36 @@ async fn download_segmented(
         let _ = writer.finish().await;
         return Ok(PhaseOutcome::FallbackSequential);
     }
-    match all_result {
-        Some(Ok(Ok(final_segs))) => {
-            let segs = writer
-                .finish()
-                .await
-                .map_err(|e| DriveErr::Fatal(classify_io(&e), format!("finalize write: {e}")))?;
-            Ok(PhaseOutcome::Completed(if segs.is_empty() {
-                final_segs
-            } else {
-                segs
-            }))
-        }
-        Some(Ok(Err(e))) => Err(DriveErr::Fatal(
+    // Finish is ordered behind every queued write. A busy disk may need much
+    // longer than 500 ms; only the final writer snapshot proves full coverage.
+    if let Some(Ok(Err(e))) = all_result {
+        return Err(DriveErr::Fatal(
             classify_io(&e),
             format!("write failure: {e}"),
-        )),
-        Some(Err(_)) | None => Err(DriveErr::Fatal(
-            ErrorKind::Internal,
-            "workers exited without completing all segments".into(),
-        )),
+        ));
     }
+    let result = writer.finish().await;
+    if all_result.is_none() {
+        if let Ok(Err(e)) = all_rx.await {
+            return Err(DriveErr::Fatal(
+                classify_io(&e),
+                format!("write failure: {e}"),
+            ));
+        }
+    }
+    let segs =
+        result.map_err(|e| DriveErr::Fatal(classify_io(&e), format!("finalize write: {e}")))?;
+    if let Some(total) = primary_total {
+        if !dl_segment::full_coverage(&segs, total) {
+            let missing: u64 = segs.iter().map(Segment::remaining).sum();
+            tracing::warn!(task = %ctx.task_id, missing, "incomplete range transfer; checkpoint saved for retry");
+            return Err(DriveErr::Fatal(
+                ErrorKind::NetworkConnectionReset,
+                format!("range transfer ended with {missing} bytes missing"),
+            ));
+        }
+    }
+    Ok(PhaseOutcome::Completed(segs))
 }
 
 async fn emit_progress(
@@ -3110,6 +3126,67 @@ mod tests {
             bar,
             10 * 1024 * 1024
         ));
+    }
+
+    #[test]
+    fn tail_handoff_does_not_restart_the_same_stalled_range_forever() {
+        let mut planner = SegmentPlanner::new(dl_segment::plan(100_000, 1), 1);
+        let take = |p: &SegmentPlanner| p.next_work(None, STEAL_MIN_HALF, PREEMPT_MIN);
+        let age = |p: &mut SegmentPlanner| {
+            p.started_at -= Duration::from_secs(5);
+            for seg in p.inner.lock().unwrap().active.values_mut() {
+                seg.assigned_at -= Duration::from_secs(5);
+            }
+        };
+        assert!(matches!(take(&planner), WorkItem::Assigned { .. }));
+        age(&mut planner);
+        let WorkItem::Assigned { flushed_cursor, .. } = take(&planner) else {
+            panic!("first handoff should be allowed");
+        };
+        age(&mut planner);
+        assert!(matches!(take(&planner), WorkItem::Wait));
+        flushed_cursor.store(4096, Ordering::Release);
+        assert!(matches!(take(&planner), WorkItem::Assigned { seg, .. } if seg.start == 4096));
+    }
+
+    #[tokio::test]
+    async fn tail_writer_handles_nested_splits_arriving_in_reverse_order() {
+        let dir = tempfile::tempdir().unwrap();
+        for (child_end, child_mid) in [(8, 4), (16, 12)] {
+            let path = dir.path().join(child_mid.to_string());
+            let (writer, _) = dl_io::spawn(SpawnParams {
+                path: path.clone(),
+                mode: Mode::Segmented {
+                    total: 16,
+                    validator_hash: 0,
+                },
+                segments: dl_segment::plan(16, 1),
+                journal: None,
+            })
+            .await
+            .unwrap();
+            // Two workers can publish their split events in the reverse of planner order.
+            for (old_end, split_at) in [(child_end, child_mid), (16, 8)] {
+                writer
+                    .send(Msg::SplitAt { old_end, split_at })
+                    .await
+                    .unwrap();
+            }
+            let mut boundaries = [0, 8, child_mid, 16];
+            boundaries.sort_unstable();
+            for range in boundaries.windows(2).rev() {
+                writer
+                    .send(Msg::Chunk {
+                        offset: range[0],
+                        data: (range[0] as u8..range[1] as u8).collect(),
+                    })
+                    .await
+                    .unwrap();
+            }
+            let segs = writer.finish().await.unwrap();
+            assert!(dl_segment::full_coverage(&segs, 16), "{segs:?}");
+            assert_eq!(std::fs::read(path).unwrap(), (0..16).collect::<Vec<u8>>());
+        }
     }
 
     #[test]
