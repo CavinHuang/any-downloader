@@ -18,13 +18,10 @@ use quick_xml::events::attributes::Attributes;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
-use crate::driver::{
-    drive_from, finalize, move_file_or_copy, sleep_or_cancel, Ctx, DriveErr, TargetPaths,
-};
-use crate::hls::{fetch_segment_bytes, fetch_text, find_ffmpeg_with, io_err_kind};
+use crate::driver::{drive_from, finalize, move_file_or_copy, Ctx, DriveErr, TargetPaths};
+use crate::hls::{fetch_text, find_ffmpeg_with, io_err_kind};
 
-const WORKERS: usize = 16;
-const SEG_ATTEMPTS: u32 = 6;
+use crate::media_pool::MediaPool;
 const MAX_GENERATED_SEGS: usize = 50_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -901,7 +898,7 @@ impl DashShared {
 
 async fn dash_worker(
     ctx: Arc<Ctx>,
-    client: reqwest::Client,
+    pool: Arc<MediaPool>,
     segs: Arc<Vec<DashSeg>>,
     tmp: Arc<PathBuf>,
     shared: Arc<DashShared>,
@@ -909,7 +906,7 @@ async fn dash_worker(
 ) {
     let total = segs.len() as u64;
     loop {
-        if shared.fatal.lock().unwrap().is_some() || ctx.cancel.is_cancelled() {
+        if pool.stop.is_cancelled() {
             return;
         }
         let idx = cursor.fetch_add(1, Ordering::Relaxed);
@@ -924,15 +921,21 @@ async fn dash_worker(
             }
             let _ = std::fs::remove_file(&final_path);
         }
-        match download_one_seg(&ctx, &client, seg, &final_path).await {
+        let result = tokio::select! {
+            biased;
+            _ = pool.stop.cancelled() => return,
+            result = download_one_seg(&ctx, &pool, seg, &final_path) => result,
+        };
+        match result {
             Ok(len) => {
                 shared.done_count.fetch_add(1, Ordering::Relaxed);
                 shared.bytes.fetch_add(len, Ordering::Relaxed);
             }
             Err(kind) => {
-                if ctx.cancel.is_cancelled() {
+                if pool.stop.is_cancelled() {
                     return;
                 }
+                pool.stop.cancel();
                 if matches!(kind, ErrorKind::AuthExpired | ErrorKind::UrlExpired) {
                     shared.restart.store(true, Ordering::Relaxed);
                 } else {
@@ -949,50 +952,18 @@ async fn dash_worker(
 
 async fn download_one_seg(
     ctx: &Ctx,
-    client: &reqwest::Client,
+    pool: &MediaPool,
     seg: &DashSeg,
     final_path: &Path,
 ) -> Result<u64, ErrorKind> {
-    let mut attempts = 0;
-    loop {
-        if ctx.cancel.is_cancelled() {
-            return Err(ErrorKind::NetworkConnectionReset);
-        }
-        attempts += 1;
-        if attempts > SEG_ATTEMPTS {
-            return Err(ErrorKind::NetworkConnectionReset);
-        }
-        let bytes = match fetch_segment_bytes(ctx, client, &seg.uri, seg.range).await {
-            Ok(b) => b,
-            Err(e) if e.is_retryable() => {
-                if !sleep_or_cancel(
-                    &ctx.cancel,
-                    Duration::from_secs(1 << attempts.min(4).saturating_sub(1)),
-                )
-                .await
-                {
-                    return Err(ErrorKind::NetworkConnectionReset);
-                }
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-        if bytes.is_empty() {
-            return Err(ErrorKind::NetworkConnectionReset);
-        }
-        let mut rem = bytes.len() as u64;
-        while rem > 0 {
-            let take = rem.min(dl_throttle::Limiter::ACQUIRE_CAP);
-            ctx.limiter.acquire(take).await;
-            rem -= take;
-        }
-        let part = tmp_part_path(final_path);
-        let mut f = std::fs::File::create(&part).map_err(|e| io_err_kind(&e))?;
-        f.write_all(&bytes).map_err(|e| io_err_kind(&e))?;
-        drop(f);
-        std::fs::rename(&part, final_path).map_err(|e| io_err_kind(&e))?;
-        return Ok(bytes.len() as u64);
-    }
+    let (slot, bytes) = pool.fetch(ctx, &seg.uri, seg.range).await?;
+    let part = tmp_part_path(final_path);
+    let mut f = std::fs::File::create(&part).map_err(|e| io_err_kind(&e))?;
+    f.write_all(&bytes).map_err(|e| io_err_kind(&e))?;
+    drop(f);
+    std::fs::rename(&part, final_path).map_err(|e| io_err_kind(&e))?;
+    slot.success(bytes.len() as u64, ctx.limiter.is_limited());
+    Ok(bytes.len() as u64)
 }
 
 fn tmp_part_path(final_path: &Path) -> PathBuf {
@@ -1236,7 +1207,7 @@ pub(crate) async fn phase(ctx: Arc<Ctx>) -> Result<(), DriveErr> {
     });
 
     let prog_cancel = ctx.cancel.child_token();
-    {
+    let reporter = {
         let ectx = ctx.clone();
         let eshared = shared.clone();
         let p_cancel = prog_cancel.clone();
@@ -1278,19 +1249,18 @@ pub(crate) async fn phase(ctx: Arc<Ctx>) -> Result<(), DriveErr> {
                     break;
                 }
             }
-        });
-    }
+        })
+    };
 
-    let dash_client = dl_net::build_pooled_worker_client(ctx.opts.proxy.as_deref(), WORKERS)
-        .unwrap_or_else(|_| ctx.client.clone());
+    let pool = MediaPool::new(ctx).await;
     let segs_arc = Arc::new(all_segs);
     let tmp_arc = Arc::new(tmp_dir);
     let cursor = Arc::new(AtomicU64::new(0));
     let mut handles = Vec::new();
-    for _ in 0..WORKERS.min(segs_arc.len().max(1)) {
+    for _ in 0..pool.workers().min(segs_arc.len().max(1)) {
         handles.push(tokio::spawn(dash_worker(
             Arc::new(ctx.clone()),
-            dash_client.clone(),
+            pool.clone(),
             segs_arc.clone(),
             tmp_arc.clone(),
             shared.clone(),
@@ -1301,11 +1271,16 @@ pub(crate) async fn phase(ctx: Arc<Ctx>) -> Result<(), DriveErr> {
         let _ = h.await;
     }
     prog_cancel.cancel();
+    let _ = reporter.await;
 
     if let Some(kind) = shared.take_fatal() {
         return Err(DriveErr::Fatal(kind, "DASH segment download failed".into()));
     }
     if ctx.cancel.is_cancelled() {
+        let done = shared.done_count.load(Ordering::Relaxed);
+        if let Err(err) = ctx.engine.record_downloaded(&ctx.task_id, done).await {
+            tracing::warn!(task = %ctx.task_id, %err, "failed to save paused DASH progress");
+        }
         return Err(DriveErr::Paused);
     }
     if shared.restart.load(Ordering::Relaxed) {

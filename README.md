@@ -79,7 +79,8 @@
 
 - [x] HLS VOD：m3u8 解析（master 自动选最高码率）、BYTERANGE、EXT-X-MAP、音轨延续
 - [x] AES-128 解密（显式 IV / 序列号推导，PKCS7 + 原始回退）
-- [x] 分片 16 并发池 + 分片级断点（文件即 journal，续传零成本）
+- [x] HLS / DASH 按设置的分段数起步，根据吞吐量调整并发（最高 32 路）。遇到 429、503 时降低并发并退避，续传时跳过已保存的分片。
+- [x] HTTPS 自动协商 HTTP/2。单源分段直链在探测到 HTTP/2 时最多复用 4 路流，其余使用 HTTP/1.1。视频分片优先复用协商连接，遇到协议不兼容时回退到 HTTP/1.1。
 - [x] 签名失效自动重拉清单；直播流明确拒绝（live_unsupported）
 - [x] 合并：fMP4 原始拼接（无需 ffmpeg）；TS → ffmpeg remux mp4，缺失降级 .ts
 - [x] ffmpeg 查找：ANYTHING_DL_FFMPEG > 应用目录 > PATH

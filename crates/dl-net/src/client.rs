@@ -77,6 +77,7 @@ pub fn apply_proxy(
 pub fn build_client(proxy: Option<&str>) -> Res<reqwest::Client> {
     let builder = reqwest::Client::builder()
         .user_agent(USER_AGENT)
+        .http2_adaptive_window(true)
         .tcp_nodelay(true)
         .tcp_keepalive(Some(Duration::from_secs(30)))
         .connect_timeout(Duration::from_secs(15))

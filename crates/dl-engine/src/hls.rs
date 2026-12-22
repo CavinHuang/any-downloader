@@ -24,8 +24,7 @@ use crate::driver::{
 
 type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
 
-const WORKERS: usize = 16;
-const SEG_ATTEMPTS: u32 = 6;
+use crate::media_pool::MediaPool;
 const FETCH_RETRIES: u32 = 3;
 
 #[derive(Debug, Clone)]
@@ -183,15 +182,28 @@ pub(crate) async fn fetch_text(ctx: &Ctx, url: &str) -> Result<String, DriveErr>
         if ctx.cancel.is_cancelled() {
             return Err(DriveErr::Paused);
         }
-        let req = with_task_headers(
-            dl_net::identity_headers(ctx.client.get(url)),
-            &ctx.task_headers,
-        );
-        match req.send().await {
+        let client = ctx.preferred();
+        let req = with_task_headers(dl_net::identity_headers(client.get(url)), &ctx.task_headers);
+        let response = tokio::select! {
+            _ = ctx.cancel.cancelled() => return Err(DriveErr::Paused),
+            response = req.send() => response,
+        };
+        match response {
             Ok(resp) => {
                 let status = resp.status().as_u16();
+                if matches!(status, 421 | 505)
+                    && std::ptr::eq(client, &ctx.client)
+                    && attempt < FETCH_RETRIES
+                {
+                    ctx.force_http1.store(true, Ordering::Relaxed);
+                    continue;
+                }
                 if status == 200 {
-                    match resp.text().await {
+                    let body = tokio::select! {
+                        _ = ctx.cancel.cancelled() => return Err(DriveErr::Paused),
+                        body = resp.text() => body,
+                    };
+                    match body {
                         Ok(txt) => return Ok(txt),
                         Err(e) => {
                             let kind = dl_net::map_reqwest_err(&e);
@@ -231,6 +243,7 @@ pub(crate) async fn fetch_text(ctx: &Ctx, url: &str) -> Result<String, DriveErr>
             }
             Err(e) => {
                 let kind = dl_net::map_reqwest_err(&e);
+                ctx.fallback(url, &kind);
                 if attempt < FETCH_RETRIES && kind.is_retryable() {
                     if !sleep_or_cancel(&ctx.cancel, Duration::from_millis(500 * attempt as u64))
                         .await
@@ -264,25 +277,32 @@ pub(crate) async fn fetch_segment_bytes(
         req = req.header("Range", format!("bytes={off}-{}", off + len - 1));
     }
     let req = with_task_headers(req, &ctx.task_headers);
-    let resp = req.send().await.map_err(|e| dl_net::map_reqwest_err(&e))?;
+    let mut resp = req.send().await.map_err(|e| dl_net::map_reqwest_err(&e))?;
     let status = resp.status().as_u16();
-    if status != 200 && status != 206 {
-        return Err(dl_net::classify_status(status).unwrap_or(ErrorKind::Http {
+    if matches!(status, 429 | 503) {
+        return Err(ErrorKind::Http {
             status,
             retry_after_secs: dl_net::retry_after_secs(
                 resp.headers().get(reqwest::header::RETRY_AFTER),
             ),
+        });
+    }
+    if status != 200 && status != 206 {
+        return Err(dl_net::classify_status(status).unwrap_or(ErrorKind::Http {
+            status,
+            retry_after_secs: None,
         }));
     }
-    let expected_cl = resp
-        .headers()
-        .get(reqwest::header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok());
-    let bytes = resp
-        .bytes()
+    let expected_cl = resp.content_length();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
         .await
-        .map_err(|e| dl_net::map_reqwest_err(&e))?;
+        .map_err(|e| dl_net::map_reqwest_err(&e))?
+    {
+        ctx.limiter.acquire(chunk.len() as u64).await;
+        bytes.extend_from_slice(&chunk);
+    }
     if bytes.is_empty() {
         return Err(ErrorKind::NetworkConnectionReset);
     }
@@ -299,7 +319,7 @@ pub(crate) async fn fetch_segment_bytes(
     if looks_like_html_segment(&bytes) {
         return Err(ErrorKind::NetworkConnectionReset);
     }
-    Ok(bytes.to_vec())
+    Ok(bytes)
 }
 
 /// AES-128-CBC 解密；PKCS7 校验失败时退回原始 CBC 逐块解密（兼容非规范流）。
@@ -484,18 +504,16 @@ pub(crate) async fn phase(ctx: Arc<Ctx>) -> Result<(), DriveErr> {
         })
     };
 
-    // 分片 worker 池（共享 HTTP/1.1 连接池避免单连接 HTTP/2 阻塞）
-    let hls_client = dl_net::build_pooled_worker_client(ctx.opts.proxy.as_deref(), WORKERS)
-        .unwrap_or_else(|_| ctx.client.clone());
+    let pool = MediaPool::new(ctx).await;
     let segs = Arc::new(segs);
     let tmp = Arc::new(tmp_dir);
     let cursor = Arc::new(AtomicU64::new(0));
     let key_cache: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
     let mut handles = Vec::new();
-    for _ in 0..WORKERS.min(segs.len().max(1)) {
+    for _ in 0..pool.workers().min(segs.len().max(1)) {
         handles.push(tokio::spawn(hls_worker(
             std::sync::Arc::new(ctx.clone()),
-            hls_client.clone(),
+            pool.clone(),
             segs.clone(),
             tmp.clone(),
             shared.clone(),
@@ -618,7 +636,7 @@ impl HlsShared {
 
 async fn hls_worker(
     ctx: Arc<Ctx>,
-    client: reqwest::Client,
+    pool: Arc<MediaPool>,
     segs: Arc<Vec<HlsSeg>>,
     tmp: Arc<PathBuf>,
     shared: Arc<HlsShared>,
@@ -627,7 +645,7 @@ async fn hls_worker(
 ) {
     let total = segs.len() as u64;
     loop {
-        if shared.fatal.lock().unwrap().is_some() || ctx.cancel.is_cancelled() {
+        if pool.stop.is_cancelled() {
             return;
         }
         let idx = cursor.fetch_add(1, Ordering::Relaxed);
@@ -643,8 +661,9 @@ async fn hls_worker(
             let _ = std::fs::remove_file(&final_path);
         }
         let result = tokio::select! {
-            _ = ctx.cancel.cancelled() => return,
-            result = download_one(&ctx, &client, &segs[idx as usize], &final_path, &key_cache) => result,
+            biased;
+            _ = pool.stop.cancelled() => return,
+            result = download_one(&ctx, &pool, &segs[idx as usize], &final_path, &key_cache) => result,
         };
         match result {
             Ok(len) => {
@@ -652,9 +671,10 @@ async fn hls_worker(
                 shared.bytes.fetch_add(len, Ordering::Relaxed);
             }
             Err(kind) => {
-                if ctx.cancel.is_cancelled() {
+                if pool.stop.is_cancelled() {
                     return;
                 }
+                pool.stop.cancel();
                 if matches!(kind, ErrorKind::AuthExpired | ErrorKind::UrlExpired) {
                     // 分片签名批量失效 → 触发一次清单刷新重下（DESIGN §5.4.8）
                     shared.restart.store(true, Ordering::Relaxed);
@@ -672,13 +692,20 @@ async fn hls_worker(
 
 async fn fetch_with_retry(
     ctx: &Ctx,
-    client: &reqwest::Client,
     url: &str,
     range: Option<(u64, u64)>,
 ) -> Result<Vec<u8>, ErrorKind> {
     for attempt in 1..=FETCH_RETRIES {
+        let client = ctx.preferred();
         match fetch_segment_bytes(ctx, client, url, range).await {
             Ok(b) => return Ok(b),
+            Err(e)
+                if attempt < FETCH_RETRIES
+                    && std::ptr::eq(client, &ctx.client)
+                    && ctx.fallback(url, &e) =>
+            {
+                continue
+            }
             Err(e) if attempt < FETCH_RETRIES && e.is_retryable() => {
                 if !sleep_or_cancel(&ctx.cancel, Duration::from_millis(500 * attempt as u64)).await
                 {
@@ -693,75 +720,45 @@ async fn fetch_with_retry(
 
 async fn download_one(
     ctx: &Ctx,
-    client: &reqwest::Client,
+    pool: &MediaPool,
     seg: &HlsSeg,
     final_path: &Path,
     key_cache: &Mutex<HashMap<String, Vec<u8>>>,
 ) -> Result<u64, ErrorKind> {
-    let mut attempts = 0;
-    loop {
-        if ctx.cancel.is_cancelled() {
-            return Err(ErrorKind::NetworkConnectionReset);
-        }
-        attempts += 1;
-        if attempts > SEG_ATTEMPTS {
-            return Err(ErrorKind::NetworkConnectionReset);
-        }
-        let raw = match fetch_segment_bytes(ctx, client, &seg.uri, seg.range).await {
-            Ok(b) => b,
-            Err(e) if e.is_retryable() => {
-                if !sleep_or_cancel(
-                    &ctx.cancel,
-                    Duration::from_secs(1 << attempts.min(4).saturating_sub(1)),
-                )
-                .await
-                {
-                    return Err(ErrorKind::NetworkConnectionReset);
-                }
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-        let plain = match &seg.key {
-            Some((key_uri, iv)) => {
-                // key 按 URI 缓存；缓存未命中时在锁外抓取（支持重试，DESIGN §5.4.6）
-                let key_bytes = {
-                    let cached = key_cache.lock().unwrap().get(key_uri).cloned();
-                    match cached {
-                        Some(k) => k,
-                        None => {
-                            let k = fetch_with_retry(ctx, client, key_uri, None).await?;
-                            key_cache.lock().unwrap().insert(key_uri.clone(), k.clone());
-                            k
-                        }
+    let (slot, raw) = pool.fetch(ctx, &seg.uri, seg.range).await?;
+    let plain = match &seg.key {
+        Some((key_uri, iv)) => {
+            // key 按 URI 缓存；缓存未命中时在锁外抓取（支持重试，DESIGN §5.4.6）
+            let key_bytes = {
+                let cached = key_cache.lock().unwrap().get(key_uri).cloned();
+                match cached {
+                    Some(k) => k,
+                    None => {
+                        let k = fetch_with_retry(ctx, key_uri, None).await?;
+                        key_cache.lock().unwrap().insert(key_uri.clone(), k.clone());
+                        k
                     }
-                };
-                let key: [u8; 16] = key_bytes
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| ErrorKind::Internal)?;
-                decrypt_aes128(&raw, &key, iv)?
-            }
-            None => raw,
-        };
-        if plain.is_empty() {
-            return Err(ErrorKind::NetworkConnectionReset);
+                }
+            };
+            let key: [u8; 16] = key_bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| ErrorKind::Internal)?;
+            decrypt_aes128(&raw, &key, iv)?
         }
-        // HLS 限速遵循全局/任务限速器
-        let mut rem = plain.len() as u64;
-        while rem > 0 {
-            let take = rem.min(dl_throttle::Limiter::ACQUIRE_CAP);
-            ctx.limiter.acquire(take).await;
-            rem -= take;
-        }
-        // 原子落盘：<idx>.part → <idx>（最终统一在 merge sync，避免 16 并发逐片 fsync 拖慢 SSD/HDD）
-        let part = final_path.with_extension("part");
-        let mut f = std::fs::File::create(&part).map_err(|e| io_err_kind(&e))?;
-        f.write_all(&plain).map_err(|e| io_err_kind(&e))?;
-        drop(f);
-        std::fs::rename(&part, final_path).map_err(|e| io_err_kind(&e))?;
-        return Ok(plain.len() as u64);
+        None => raw,
+    };
+    if plain.is_empty() {
+        return Err(ErrorKind::NetworkConnectionReset);
     }
+    // 原子落盘：<idx>.part → <idx>（最终统一在 merge sync，避免并发逐片 fsync 拖慢 SSD/HDD）
+    let part = final_path.with_extension("part");
+    let mut f = std::fs::File::create(&part).map_err(|e| io_err_kind(&e))?;
+    f.write_all(&plain).map_err(|e| io_err_kind(&e))?;
+    drop(f);
+    std::fs::rename(&part, final_path).map_err(|e| io_err_kind(&e))?;
+    slot.success(plain.len() as u64, ctx.limiter.is_limited());
+    Ok(plain.len() as u64)
 }
 
 pub(crate) fn io_err_kind(e: &std::io::Error) -> ErrorKind {
@@ -813,7 +810,11 @@ fn hls_target_paths(
         Flavor::Fmp4 => "mp4", // init + m4s 拼接即 mp4 流
         Flavor::Ts => "mp4",   // ffmpeg remux；失败降级 .ts（merge 内改 paths.name）
     };
-    let name = format!("{base}.{ext}");
+    let name = if base.to_ascii_lowercase().ends_with(&format!(".{ext}")) {
+        base
+    } else {
+        format!("{base}.{ext}")
+    };
     let part = dir.join(format!("{name}.dlpart"));
     let journal_dir = ctx.engine.journal_dir();
     std::fs::create_dir_all(&journal_dir).map_err(|e| {
@@ -841,7 +842,7 @@ async fn merge(
     let init = if let Some(map) = segs.first().and_then(|s| s.map.as_deref()) {
         // EXT-X-MAP init segment：必须位于拼接流最前（带重试，DESIGN §5.4.4）
         Some(
-            fetch_with_retry(ctx, &ctx.client, map, None)
+            fetch_with_retry(ctx, map, None)
                 .await
                 .map_err(|e| DriveErr::Fatal(e, "fetch init segment failed".into()))?,
         )
@@ -898,7 +899,10 @@ async fn merge(
                 Err(e) => {
                     // 降级：原始 TS 拼接输出 .ts（播放器兼容性弱于 mp4，明示）
                     tracing::warn!(error = %e, "ffmpeg remux unavailable; falling back to .ts");
-                    let ts_name = format!("{}.ts", paths.name.trim_end_matches(".mp4"));
+                    let ts_name = Path::new(&paths.name)
+                        .with_extension("ts")
+                        .to_string_lossy()
+                        .into_owned();
                     let ts_part = paths.dir.join(format!("{ts_name}.dlpart"));
                     move_file_or_copy(&concat_path, &ts_part)
                         .map_err(|e| DriveErr::Fatal(io_err_kind(&e), format!("rename ts: {e}")))?;

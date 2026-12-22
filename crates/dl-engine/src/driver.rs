@@ -100,6 +100,8 @@ pub(crate) struct Ctx {
     pub engine: Engine,
     pub opts: DownloadOptions,
     pub client: reqwest::Client,
+    pub(crate) http1: reqwest::Client,
+    pub(crate) force_http1: Arc<AtomicBool>,
     pub limiter: Limiter,
     pub cancel: CancellationToken,
     pub task_id: String,
@@ -110,6 +112,36 @@ pub(crate) struct Ctx {
     pub checksum: Option<(String, String)>,
     /// 下载后处理（视频号解密等；完成时按序执行）。
     pub postprocess: Vec<dl_model::PostProcess>,
+}
+
+impl Ctx {
+    pub(crate) fn preferred(&self) -> &reqwest::Client {
+        if self.force_http1.load(Ordering::Relaxed) {
+            &self.http1
+        } else {
+            &self.client
+        }
+    }
+
+    pub(crate) fn fallback(&self, url: &str, kind: &ErrorKind) -> bool {
+        if matches!(
+            kind,
+            ErrorKind::Http {
+                status: 421 | 505,
+                ..
+            }
+        ) || (url.starts_with("https://")
+            && matches!(
+                kind,
+                ErrorKind::NetworkConnectionReset | ErrorKind::NetworkConnectTimeout
+            ))
+        {
+            self.force_http1.store(true, Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
+    }
 }
 
 /// 把任务透传头附加到请求（键小写、仅白名单，DESIGN §9）。
@@ -627,11 +659,14 @@ pub(crate) async fn run(
         ));
     }
     let client = build_client(opts.proxy.as_deref())?;
+    let http1 = build_pooled_worker_client(opts.proxy.as_deref(), MAX_SEGMENTS)?;
     let limiter = engine.task_limiter(task_id, opts.global_bps, opts.task_bps);
     let ctx = Arc::new(Ctx {
         engine: engine.clone(),
         opts,
         client,
+        http1,
+        force_http1: Arc::new(AtomicBool::new(false)),
         limiter,
         cancel,
         task_id: task_id.to_string(),
@@ -735,7 +770,16 @@ async fn phase(ctx: Arc<Ctx>, mirrors_raw: &[String]) -> Result<(), DriveErr> {
 
     let primary_probe = tokio::select! {
         _ = ctx.cancel.cancelled() => return Err(DriveErr::Paused),
-        result = probe::probe(&ctx.client, &task.url, &ctx.task_headers) => result,
+        result = async {
+            let preferred = ctx.preferred();
+            let result = probe::probe(preferred, &task.url, &ctx.task_headers).await;
+            if let Err(err) = &result {
+                if std::ptr::eq(preferred, &ctx.client) && ctx.fallback(&task.url, &err.kind) {
+                    return probe::probe(&ctx.http1, &task.url, &ctx.task_headers).await;
+                }
+            }
+            result
+        } => result,
     };
 
     let (probe, used_fallback_mirror) = match primary_probe {
@@ -1286,16 +1330,21 @@ async fn download_segmented(
     shared.active_workers.store(worker_count, Ordering::Relaxed);
     shared.live_workers.store(worker_count, Ordering::Release);
 
-    // 共享一个带较大连接池的 HTTP/1.1 客户端（参照 MDM：keep-alive 复用 + TLS 会话恢复）
-    let worker_client = build_pooled_worker_client(ctx.opts.proxy.as_deref(), MAX_SEGMENTS)
-        .unwrap_or_else(|_| ctx.client.clone());
+    // Reuse the probe connection for a bounded number of H2 streams. Keep
+    // independent TCP lanes for servers that cap bandwidth per connection.
+    let h2_lanes = if primary.http2 && mirrors.len() == 1 {
+        worker_count.div_ceil(2).min(4)
+    } else {
+        0
+    };
+    tracing::debug!(worker_count, h2_lanes, "range transport schedule");
     let preempt_after = PREEMPT_MIN.max(Duration::from_millis(primary.ttfb_ms.saturating_mul(2)));
     let primary_total = primary.total_bytes;
 
-    for _ in 0..worker_count {
+    for lane in 0..worker_count {
         tokio::spawn(worker_main(
             ctx.clone(),
-            worker_client.clone(),
+            lane < h2_lanes,
             shared.clone(),
             planner.clone(),
             writer.tx(),
@@ -1308,7 +1357,6 @@ async fn download_segmented(
     let sup_cancel = ctx.cancel.child_token();
     if adaptive && worker_count < MAX_SEGMENTS {
         let s_ctx = ctx.clone();
-        let s_client = worker_client.clone();
         let s_shared = shared.clone();
         let s_planner = planner.clone();
         let s_wtx = writer.tx();
@@ -1380,7 +1428,7 @@ async fn download_segmented(
                 for _ in 0..add {
                     tokio::spawn(worker_main(
                         s_ctx.clone(),
-                        s_client.clone(),
+                        false,
                         s_shared.clone(),
                         s_planner.clone(),
                         s_wtx.clone(),
@@ -1493,7 +1541,7 @@ async fn emit_progress(
 #[allow(clippy::too_many_arguments)]
 async fn worker_main(
     ctx: Arc<Ctx>,
-    worker_client: reqwest::Client,
+    prefer_h2: bool,
     shared: Arc<Shared>,
     planner: Arc<SegmentPlanner>,
     wtx: mpsc::Sender<Msg>,
@@ -1543,7 +1591,7 @@ async fn worker_main(
                 let midx = pick_mirror(&shared, &mirrors);
                 match stream_range(
                     &ctx,
-                    &worker_client,
+                    prefer_h2,
                     &shared,
                     &planner,
                     &mut guard,
@@ -1750,7 +1798,7 @@ fn pick_mirror_excluding(shared: &Shared, mirrors: &[String], exclude: Option<us
 #[allow(clippy::too_many_arguments)]
 async fn stream_range(
     ctx: &Ctx,
-    client: &reqwest::Client,
+    prefer_h2: bool,
     shared: &Shared,
     planner: &SegmentPlanner,
     guard: &mut ActiveGuard<'_>,
@@ -1824,6 +1872,8 @@ async fn stream_range(
             return Err(ErrorKind::NetworkConnectionReset);
         }
 
+        let use_h2 = prefer_h2 && !ctx.force_http1.load(Ordering::Relaxed);
+        let client = if use_h2 { &ctx.client } else { &ctx.http1 };
         let sent_if_range = shared.validators.lock().unwrap().if_range();
         let mut req = with_task_headers(
             identity_headers(client.get(&mirror_url))
@@ -1846,6 +1896,9 @@ async fn stream_range(
         let resp = match response {
             Ok(r) => r,
             Err(e) => {
+                if use_h2 && ctx.fallback(&mirror_url, &map_reqwest_err(&e)) {
+                    continue 'requests;
+                }
                 let other_recv = others_receiving();
                 if !receiving.load(Ordering::Acquire) && other_recv > 0 && mirrors.len() == 1 {
                     let kind = map_reqwest_err(&e);
@@ -1894,6 +1947,10 @@ async fn stream_range(
         };
         let status = resp.status().as_u16();
         match status {
+            421 | 505 if use_h2 => {
+                ctx.force_http1.store(true, Ordering::Relaxed);
+                continue 'requests;
+            }
             206 => {
                 if let Some((start, cr_total)) = resp
                     .headers()
@@ -2130,6 +2187,9 @@ async fn stream_range(
                 return Ok(StreamOutcome::Preempted);
             }
             let Some(bytes) = chunk else {
+                if use_h2 {
+                    ctx.force_http1.store(true, Ordering::Relaxed);
+                }
                 flush_batch(&mut batch_buf, &mut batch_start, &mut batch_opened, wtx).await?;
                 flushed_cursor.store(cursor, Ordering::Release);
                 attempts += 1;
@@ -2350,10 +2410,9 @@ async fn stream_whole(
             flush_batch(&mut batch_buf, &mut batch_start, &mut batch_opened, &wtx).await?;
             return Err(ErrorKind::NetworkConnectionReset);
         }
-        let mut req = with_task_headers(
-            identity_headers(ctx.client.get(target_url)),
-            &ctx.task_headers,
-        );
+        let client = ctx.preferred();
+        let mut req =
+            with_task_headers(identity_headers(client.get(target_url)), &ctx.task_headers);
         if cursor > 0 {
             req = req.header("Range", format!("bytes={cursor}-"));
         }
@@ -2366,7 +2425,8 @@ async fn stream_whole(
         };
         let resp = match response {
             Ok(r) => r,
-            Err(_) => {
+            Err(e) => {
+                ctx.fallback(target_url, &map_reqwest_err(&e));
                 attempts += 1;
                 if !sleep_or_cancel(&ctx.cancel, backoff(attempts)).await {
                     flush_batch(&mut batch_buf, &mut batch_start, &mut batch_opened, &wtx).await?;
@@ -2376,6 +2436,10 @@ async fn stream_whole(
             }
         };
         match resp.status().as_u16() {
+            421 | 505 if std::ptr::eq(client, &ctx.client) => {
+                ctx.force_http1.store(true, Ordering::Relaxed);
+                continue 'requests;
+            }
             200 => {
                 if cursor > 0 {
                     flush_batch(&mut batch_buf, &mut batch_start, &mut batch_opened, &wtx).await?;
@@ -2501,7 +2565,7 @@ async fn compare_remote_range(
         return true;
     }
     let Ok(resp) = with_task_headers(
-        identity_headers(ctx.client.get(final_url))
+        identity_headers(ctx.preferred().get(final_url))
             .header("Range", format!("bytes={start}-{}", start + len - 1)),
         &ctx.task_headers,
     )
@@ -2679,7 +2743,7 @@ async fn verify(
 
 async fn spot_check(ctx: &Ctx, part: &Path, final_url: &str, off: u64, len: u64) -> Res<()> {
     let resp = with_task_headers(
-        identity_headers(ctx.client.get(final_url))
+        identity_headers(ctx.preferred().get(final_url))
             .header("Range", format!("bytes={off}-{}", off + len - 1)),
         &ctx.task_headers,
     )
