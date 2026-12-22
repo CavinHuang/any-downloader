@@ -241,10 +241,30 @@ export interface IpInfo {
 
 export interface NetworkIpReport {
   proxy_mode: "system" | "custom" | "direct";
-  effective_proxy: string | null;
   active: IpInfo | null;
-  active_error: string | null;
   direct: IpInfo | null;
+  lan: string | null;
+  ipv6: string | null;
+  proxy: { address: string; protocol: string; ms: number | null } | null;
+  dns: { ip: string; country: string | null; isp: string | null } | null;
+  sources: (RiskSource | null)[] | null;
+}
+
+export interface RiskSource {
+  proxy: boolean | null;
+  vpn: boolean | null;
+  tor: boolean | null;
+  dc: boolean | null;
+  abuse: boolean | null;
+  risk: number | null;
+  registered: string | null;
+  network: string | null;
+}
+
+export interface ServiceResult {
+  status: number;
+  ms: number;
+  region?: string;
 }
 
 export interface SpeedProgress {
@@ -422,6 +442,7 @@ export const api = {
     }),
   remoteStatus: () => invoke<RemoteStatus>("remote_status"),
   setRemoteEnabled: (on: boolean) => invoke<RemoteStatus>("set_remote_enabled", { on }),
+  testService: (id: string) => invoke<ServiceResult>("test_service", {id}),
   detectNetworkIp: () => invoke<NetworkIpReport>("detect_network_ip"),
   runSpeedTest: (server?: string) =>
     invoke<SpeedTestResult>("run_speed_test", { server: server ?? "auto" }),

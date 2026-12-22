@@ -30,6 +30,13 @@ async function mock(context) {
       unregisterCallback() {},
       async invoke(command, args = {}) {
         window.__qaCalls.push({command, args});
+        if (command === 'detect_network_ip') return {
+          active:{ip:"203.0.113.42",country:"US",latency_ms:1230},direct:{ip:"192.0.2.6",country:"CN",latency_ms:169},
+          dns:{ip:"198.51.100.45",country:"US",isp:"Example DNS"},proxy:{address:"127.0.0.1:7890",protocol:"http",ms:1},
+          lan:"192.168.2.6",ipv6:"2001:db8:2:9ff:fe59:1:2:b4e7",proxy_mode:"system",
+          sources:[{dc:true,proxy:false,abuse:true},window.__multiple ? {vpn:false,risk:33}:null,null,null]
+        };
+        if (command === 'test_service') return {status:200,ms:({Google:1259,YouTube:1284,GitHub:1231,Cloudflare:1091,Antigravity:982,Codex:1138,Claude:1315,Grok:1388,Tencent:88,Alibaba:66,Bilibili:89,Kimi:273})[args.id],region:args.id==='YouTube'?'US':null};
         if (command === 'list_tasks') return window.__qaTasks;
         if (command === 'tasks_updated_since') return [];
         if (command === 'search_content') return [];
@@ -131,6 +138,40 @@ async function mock(context) {
     await density.focus();
     await page.keyboard.press('Control+l');
     assert.ok(await quick.evaluate(el => el === document.activeElement));
+    const theme = page.locator('.theme-selector select');
+    await theme.selectOption("dark");
+    await page.reload();
+    await page.locator(".row").first().waitFor();
+    assert.equal(await page.locator("html").getAttribute("data-theme"),"dark");
+    await page.locator(".sidebar-tools .nav-item").nth(1).click();
+    await page.locator(".net-summary button").click();
+    await page.getByText("192.0.2.6").waitFor();
+    assert.equal(await page.locator(".dial b").innerText(),"—");
+    assert.equal(await page.locator(".svc-row button").count(),12);
+    await page.setViewportSize({width:1280,height:1040});
+    await page.waitForTimeout(300);
+    await page.mouse.move(1,1);
+    await page.waitForTimeout(250);
+    await page.locator(".network").screenshot({path:path.join(output,"network.png")});
+    await page.locator(".svc-row button").first().click();
+    assert.equal(await page.evaluate(()=>window.__qaCalls.filter(c=>c.command==="test_service").length),13);
+    await page.evaluate(()=>window.__multiple=true);
+    await page.locator(".net-summary button").click();
+    await page.waitForFunction(()=>document.querySelector(".dial b").innerText!=="—");
+    await theme.selectOption("light");
+    await page.setViewportSize({width:390,height:844});
+    await page.waitForTimeout(150);
+    assert.ok(await theme.isVisible());
+    assert.equal(await page.locator("html").getAttribute("data-theme"),"light");
+    assert.ok(await page.locator(".network").evaluate(el=>el.scrollWidth<=el.clientWidth));
+    await page.setViewportSize({width:1280,height:820});
+    await theme.selectOption("system");
+    await page.locator(".brand").click();
+    await page.evaluate(async () => {
+      const {store} = await import('/src/store.ts');
+      store.applyEvent({type:'progress',task_id:'1',downloaded:561000000,total:892000000,bps:12800000,segments:null});
+    });
+    await page.waitForTimeout(300);
     const metrics = await page.evaluate(() => {
       const rows = document.querySelector('.rows');
       return {top:rows.getBoundingClientRect().top,height:rows.clientHeight,overflow:document.documentElement.scrollWidth > innerWidth};

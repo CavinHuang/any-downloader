@@ -1153,25 +1153,19 @@ pub async fn detect_network_ip(state: State<'_, AppState>) -> Result<serde_json:
         "custom" => raw_proxy,
         _ => None,
     };
-    let proxy_active = display_proxy.is_some();
+    let mut report =
+        dl_net::diagnostics::report(effective.as_deref(), display_proxy.as_deref()).await?;
+    report["proxy_mode"] = effective_mode.into();
+    Ok(report)
+}
 
-    let (active_res, direct_res) = if proxy_active {
-        let (a, d) = tokio::join!(
-            dl_net::diag::detect_ip(effective.as_deref()),
-            dl_net::diag::detect_ip(Some(dl_net::DIRECT_PROXY)),
-        );
-        (a, Some(d))
-    } else {
-        (dl_net::diag::detect_ip(effective.as_deref()).await, None)
-    };
-
-    Ok(serde_json::json!({
-        "proxy_mode": effective_mode,
-        "effective_proxy": display_proxy,
-        "active": active_res.as_ref().ok(),
-        "active_error": active_res.as_ref().err().map(|e| e.to_string()),
-        "direct": direct_res.and_then(|r| r.ok()),
-    }))
+#[tauri::command]
+pub async fn test_service(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<serde_json::Value, String> {
+    let proxy = state.engine.effective_proxy().await.map_err(str_err)?;
+    dl_net::diagnostics::service(&id, proxy.as_deref()).await
 }
 
 #[tauri::command]

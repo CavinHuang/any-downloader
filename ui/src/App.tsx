@@ -1,3 +1,4 @@
+import { themeChoice, setTheme } from "./theme";
 import { fmtBytes } from "./format";
 export { fmtBytes };
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -731,6 +732,12 @@ export function App() {
           </button>
         </div>
         <div className="sidebar-bottom">
+          <label className="theme-selector">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor"/></svg>
+            <select aria-label={t("theme")} title={t("theme")} defaultValue={themeChoice()} onChange={e => setTheme(e.target.value)}>
+              {["system","light","dark"].map(v => <option key={v} value={v}>{t("theme_"+v)}</option>)}
+            </select>
+          </label>
           <span className={`connection-pill${inTauri ? " connected" : ""}`}>
             <span className={`connection-dot${inTauri ? " connected" : ""}`} />
             <span>{t(inTauri ? "engineReady" : "previewMode")}</span>

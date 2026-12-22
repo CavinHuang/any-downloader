@@ -381,6 +381,7 @@ thread: {:?}
             commands::set_setting,
             commands::get_system_proxy,
             commands::detect_network_ip,
+            commands::test_service,
             commands::run_speed_test,
             commands::cancel_speed_test,
             commands::check_app_update,
