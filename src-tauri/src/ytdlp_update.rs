@@ -2,7 +2,7 @@
 //! 启动后延迟首查 + 每 24h 轮询；版本探测走 releases/latest/download 的
 //! 302 Location（GitHub API 匿名限额极易 403，绕开），发现新版下载到
 //! 数据目录托管副本（`managed/`，可写、跨应用版本存活，解析链优先于
-//! 安装器内置副本），校验 `--version` 与 tag 一致后原子落盘。
+//! 安装器内置副本），校验版本后原子落盘（Windows 读取 PE 版本并核对发布摘要）。
 //! 开关：设置 `ytdlp_auto_update`（缺省开）。代理沿用设置 `proxy`。
 
 use std::time::Duration;
@@ -88,17 +88,81 @@ async fn local_version(engine: &Engine) -> Option<String> {
     .flatten()
     .collect();
     for exe in candidates {
-        if let Some(v) = run_version(&exe).await {
+        if let Some(v) = file_version(&exe).await {
             return Some(v);
         }
     }
     None
 }
 
-async fn run_version(exe: &str) -> Option<String> {
+// Reading the PE resource avoids running the PyInstaller bootloader or its
+// children during unattended checks, even when the app is hidden in the tray.
+#[cfg(windows)]
+async fn file_version(exe: &str) -> Option<String> {
+    let path = std::path::PathBuf::from(exe);
+    tokio::task::spawn_blocking(move || {
+        if path.components().count() == 1 {
+            let name = if path.extension().is_none() {
+                path.with_extension("exe")
+            } else {
+                path
+            };
+            return std::env::split_paths(&std::env::var_os("PATH")?)
+                .find_map(|dir| pe_version(&dir.join(&name)));
+        }
+        pe_version(&path)
+    })
+    .await
+    .ok()?
+}
+
+#[cfg(windows)]
+fn pe_version(path: &std::path::Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
+    };
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: the path and root query are NUL-terminated. The returned
+    // resource pointer is valid within the version buffer until it is dropped.
+    let info = unsafe {
+        let size = GetFileVersionInfoSizeW(path.as_ptr(), std::ptr::null_mut());
+        if size == 0 || size > 4 * 1024 * 1024 {
+            return None;
+        }
+        let mut bytes = vec![0u8; size as usize];
+        if GetFileVersionInfoW(path.as_ptr(), 0, size, bytes.as_mut_ptr().cast()) == 0 {
+            return None;
+        }
+        let mut root = std::ptr::null_mut();
+        let mut len = 0;
+        if VerQueryValueW(
+            bytes.as_ptr().cast(),
+            [92u16, 0].as_ptr(),
+            &mut root,
+            &mut len,
+        ) == 0
+            || root.is_null()
+            || (len as usize) < std::mem::size_of::<VS_FIXEDFILEINFO>()
+        {
+            return None;
+        }
+        root.cast::<VS_FIXEDFILEINFO>().read_unaligned()
+    };
+    if info.dwSignature != 0xFEEF04BD {
+        return None;
+    }
+    let (ms, ls) = (info.dwFileVersionMS, info.dwFileVersionLS);
+    let mut version = format!("{}.{:02}.{:02}", ms >> 16, ms & 65535, ls >> 16);
+    if ls & 65535 != 0 {
+        version.push_str(&format!(".{}", ls & 65535));
+    }
+    Some(version)
+}
+
+#[cfg(not(windows))]
+async fn file_version(exe: &str) -> Option<String> {
     let mut cmd = tokio::process::Command::new(exe);
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000);
     let out = cmd.arg("--version").output().await.ok()?;
     if !out.status.success() {
         return None;
@@ -202,13 +266,17 @@ async fn download_verified(
             .map_err(|e| e.to_string())?;
     }
 
-    // 校验：能执行且版本与 tag 一致才落盘（防半截包/平台错包）
-    let got = run_version(part.to_str().ok_or("non-utf8 path")?)
-        .await
-        .ok_or("downloaded yt-dlp failed to run")?;
-    if got != tag {
+    // Windows never executes a staging file. Check the published digest as
+    // well as its embedded version before replacing the managed binary.
+    #[cfg(windows)]
+    if let Err(err) = verify_digest(&client, url, &part).await {
         let _ = tokio::fs::remove_file(&part).await;
-        return Err(format!("version mismatch: got {got}, want {tag}"));
+        return Err(err);
+    }
+    let got = file_version(part.to_str().ok_or("non-utf8 path")?).await;
+    if got.as_deref() != Some(tag) {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err(format!("version mismatch: got {got:?}, want {tag}"));
     }
     tokio::fs::rename(&part, &final_path)
         .await
@@ -223,4 +291,77 @@ fn parse_date(tag: &str) -> Option<(u32, u32, u32)> {
     let m: u32 = it.next()?.parse().ok()?;
     let d: u32 = it.next()?.parse().ok()?;
     Some((y, m, d))
+}
+
+#[cfg(windows)]
+async fn verify_digest(
+    client: &reqwest::Client,
+    url: &str,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    use tokio::io::AsyncReadExt;
+    let base = url.rsplit_once('/').ok_or("invalid asset URL")?.0;
+    let hashes = client
+        .get(format!("{base}/SHA2-256SUMS"))
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|e| e.to_string())?
+        .text()
+        .await
+        .map_err(|e| e.to_string())?;
+    let expected = hashes
+        .lines()
+        .find_map(|line| {
+            let mut fields = line.split_whitespace();
+            let hash = fields.next()?;
+            (fields.next()?.trim_start_matches('*') == platform_asset()).then_some(hash)
+        })
+        .ok_or("missing yt-dlp checksum")?;
+    let mut f = tokio::fs::File::open(path)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut buf = vec![0; 65536];
+    let mut digest = Sha256::new();
+    loop {
+        let n = f.read(&mut buf).await.map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        digest.update(&buf[..n]);
+    }
+    if !expected.eq_ignore_ascii_case(&format!("{:x}", digest.finalize())) {
+        return Err("yt-dlp checksum mismatch".into());
+    }
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    #[ignore = "requires a local Windows yt-dlp release and its version"]
+    async fn checks_staged_version_without_running_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yt-dlp.exe.part");
+        std::fs::copy(std::env::var_os("AD_YTDLP_EXE").unwrap(), &path).unwrap();
+        let expected = std::env::var("AD_YTDLP_VERSION").unwrap();
+        assert_eq!(
+            file_version(path.to_str().unwrap()).await.as_deref(),
+            Some(expected.as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn reads_version_without_launching() {
+        let exe = std::env::current_exe().unwrap();
+        let version = file_version(exe.to_str().unwrap()).await.unwrap();
+        assert!(!version.is_empty());
+        let dir = tempfile::tempdir().unwrap();
+        let invalid = dir.path().join("yt-dlp.exe");
+        std::fs::write(&invalid, b"invalid").unwrap();
+        assert!(pe_version(&invalid).is_none());
+    }
 }

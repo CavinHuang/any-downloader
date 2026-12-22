@@ -3,7 +3,7 @@
 //! 本进程即常驻主程序：引擎 + 内嵌 IPC 管道（扩展推送直达 GUI）+ 托盘。
 //! 关窗 = 隐藏到托盘；托盘菜单/双击恢复；单实例由插件保证（二次启动聚焦首实例）。
 
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app_update;
 mod browser_download;
@@ -27,6 +27,26 @@ pub struct AppState {
 }
 
 fn main() {
+    // Browser-owned stdio must not enter Tauri setup, single-instance handling,
+    // logging, updater timers, or the user database.
+    #[cfg(windows)]
+    if let Some(origin) = std::env::args()
+        .nth(1)
+        .filter(|s| s.starts_with("chrome-extension://"))
+    {
+        if !nm::is_extension_origin(&origin) {
+            std::process::exit(1);
+        }
+        let result = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .and_then(|rt| rt.block_on(dl_ipc::native::bridge(true)));
+        if result.is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
+
     // 日志：GUI 无控制台 → 按天轮转落盘（数据目录/logs）+ stderr 镜像
     let logs_dir = dl_engine::data_dir().join("logs");
     let _ = std::fs::create_dir_all(&logs_dir);

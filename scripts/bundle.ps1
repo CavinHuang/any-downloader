@@ -24,14 +24,14 @@ $Yt = "$BinDir\yt-dlp-$Triple.exe"
 $Deno = "$BinDir\deno-$Triple.exe"
 $Headers = @{ "User-Agent" = "anything-downloader-bundle" }
 
-if (-not (Test-Path $Yt)) {
+if (-not (Test-Path $Yt) -or (Get-Item $Yt).Length -lt 1MB) {
     $url = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
     Write-Host "  downloading $url"
     Invoke-WebRequest -Uri $url -OutFile $Yt -UseBasicParsing -Headers $Headers
 } else {
     Write-Host ("  yt-dlp cached ({0:N1} MB)" -f ((Get-Item $Yt).Length/1MB))
 }
-if (-not (Test-Path $Deno)) {
+if (-not (Test-Path $Deno) -or (Get-Item $Deno).Length -lt 1MB) {
     $zip = "$env:TEMP\deno-bundle.zip"
     $url = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip"
     Write-Host "  downloading $url"
@@ -44,7 +44,7 @@ if (-not (Test-Path $Deno)) {
 } else {
     Write-Host ("  deno cached ({0:N1} MB)" -f ((Get-Item $Deno).Length/1MB))
 }
-if (-not (Test-Path $Yt) -or -not (Test-Path $Deno)) { Write-Error "bundled sidecars missing" }
+if ((Get-Item $Yt).Length -lt 1MB -or (Get-Item $Deno).Length -lt 1MB) { Write-Error "bundled sidecars missing" }
 Write-Host ("  sizes: yt-dlp {0:N1} MB, deno {1:N1} MB" -f ((Get-Item $Yt).Length/1MB), ((Get-Item $Deno).Length/1MB))
 
 Write-Host "==> cargo tauri build" -ForegroundColor Cyan

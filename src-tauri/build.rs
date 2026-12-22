@@ -1,19 +1,20 @@
 fn main() {
-    // externalBin（dl-cli / dl-server 随安装器分发）在编译期要求文件存在。
-    // fresh clone 时先写空占位符保证可编译；真实二进制由 scripts/bundle.ps1
-    // 在打包前从 target/release 复制（占位符 sidecar 不可用于分发）。
-    let triple = std::env::var("TARGET").unwrap_or_default();
-    let exe_suffix = if triple.contains("windows") {
+    // Without staged sidecars, a plain Cargo build must not copy empty files
+    // over sibling workspace binaries (especially dl-server during tests).
+    let triple = std::env::var("TARGET").unwrap();
+    let suffix = if triple.contains("windows") {
         ".exe"
     } else {
         ""
     };
-    std::fs::create_dir_all("binaries").ok();
+    let mut staged = true;
     for name in ["dl-cli", "dl-server", "yt-dlp", "deno"] {
-        let p = format!("binaries/{name}-{triple}{exe_suffix}");
-        if !std::path::Path::new(&p).exists() {
-            std::fs::write(&p, "").ok();
-        }
+        let path = format!("binaries/{name}-{triple}{suffix}");
+        println!("cargo:rerun-if-changed={path}");
+        staged &= std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0);
+    }
+    if !staged && std::env::var_os("TAURI_CONFIG").is_none() {
+        std::env::set_var("TAURI_CONFIG", r#"{"bundle":{"externalBin":[]}}"#);
     }
     tauri_build::build()
 }
