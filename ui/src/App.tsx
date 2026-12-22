@@ -12,7 +12,7 @@ function listenEngineEventsClip(cb: (payload: { url: string; kind?: "direct" | "
 }
 import { open as pickFile, save as pickSave } from "@tauri-apps/plugin-dialog";
 import { t } from "./i18n";
-import { ROW_H } from "./const";
+import { taskRowHeight } from "./const";
 import { dismissToast, getToasts, showToast, subscribeToasts } from "./toast";
 import {
   getUpdateState,
@@ -74,6 +74,17 @@ export function App() {
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [draftUrl, setDraftUrl] = useState("");
   const [quickBusy, setQuickBusy] = useState(false);
+  const linkRef = useRef<HTMLInputElement>(null);
+  const [compact, setCompact] = useState(() => localStorage.getItem("compactRows") !== "off");
+  const [narrow, setNarrow] = useState(() => window.matchMedia("(max-width: 560px)").matches);
+  useEffect(() => {
+    const query = window.matchMedia("(max-width: 560px)");
+    const resize = () => setNarrow(query.matches);
+    query.addEventListener("change", resize);
+    return () => query.removeEventListener("change", resize);
+  }, []);
+  const rowHeight = taskRowHeight(compact, narrow);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const rowsRef = useRef<HTMLDivElement>(null);
   // A12：只存 id，详情任务渲染时从 store 快照按 id 取（打开期间实时更新）
@@ -128,14 +139,31 @@ export function App() {
   const [skeletonOn, setSkeletonOn] = useState(false);
 
   useEffect(() => {
+    if (page !== "tasks" || showAdd || detailId || sniffOpen) return;
     const onKey = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || showAdd || page === "settings" || detailId) return;
-      if (event.key.toLowerCase() === "k") { event.preventDefault(); searchRef.current?.focus(); }
-      if (event.key.toLowerCase() === "n") { event.preventDefault(); setShowAdd(true); }
+      if (!(event.ctrlKey || event.metaKey) || event.defaultPrevented || document.querySelector('[role="dialog"]')) return;
+      switch (event.key.toLowerCase()) {
+        case "k": event.preventDefault(); searchRef.current?.select(); break;
+        case "l": event.preventDefault(); linkRef.current?.select(); break;
+        case "n": event.preventDefault(); setShowAdd(true); break;
+      }
+    };
+    const onPaste = (event: ClipboardEvent) => {
+      if (event.defaultPrevented || linkRef.current?.disabled || document.querySelector('[role="dialog"]')) return;
+      if (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest("input,textarea,select"))) return;
+      const links = extractLinksFromText(event.clipboardData?.getData("text") ?? "");
+      if (!links.length) return;
+      event.preventDefault();
+      setDraftUrl(current => [current.trim(), ...links].filter(Boolean).join(" "));
+      linkRef.current?.focus();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [showAdd, page, detailId]);
+    window.addEventListener("paste", onPaste);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("paste", onPaste);
+    };
+  }, [showAdd, page, detailId, sniffOpen]);
 
   useEffect(() => {
     if (!firstLoad) return;
@@ -339,8 +367,8 @@ export function App() {
   // —— 虚拟滚动（固定行高窗口化，万级行 60fps）
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(600);
-  const start = Math.max(0, Math.floor(scrollTop / ROW_H) - OVERSCAN);
-  const end = Math.min(filtered.length, Math.ceil((scrollTop + viewportH) / ROW_H) + OVERSCAN);
+  const start = Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN);
+  const end = Math.min(filtered.length, Math.ceil((scrollTop + viewportH) / rowHeight) + OVERSCAN);
   const visible = filtered.slice(start, end);
 
   useEffect(() => {
@@ -672,20 +700,20 @@ export function App() {
     <div className="app">
       <aside className="sidebar">
         <button className="brand" aria-label={t("home")} onClick={() => leaveSettings(() => { setFilter("all"); setCatFilter("all"); setSearch(""); })}>
-          <span className="brand-icon"><Icon name="download" size={20} /></span>
+          <img className="brand-icon" src="/brand-mark.png" alt="" />
           <span className="brand-name">Anything<span>Downloader</span></span>
         </button>
         <button className="primary new-task" onClick={openAdd} aria-label={t("newTask")} title={`${t("newTask")} (Ctrl+N)`}><Icon name="plus" size={17} /><span>{t("newTask")}</span><kbd>Ctrl N</kbd></button>
         <div className="nav-label">{t("navMainGroup")}</div>
         <nav className="task-nav" aria-label={t("sideStatus")}>
           {PRIMARY_VIEWS.map(({key, icon}) => (
-            <button key={key} className={`nav-item${page === "tasks" && filter === key ? " active" : ""}`} onClick={() => leaveSettings(() => setFilter(key))} aria-label={t(`view_${key}`)} title={t(`view_${key}`)} aria-current={page === "tasks" && filter === key ? "page" : undefined}>
+            <button key={key} className={`nav-item${page === "tasks" && filter === key ? " active" : ""}`} onClick={() => leaveSettings(() => { setFilter(key); setSearch(""); setCatFilter("all"); })} aria-label={t(`view_${key}`)} title={t(`view_${key}`)} aria-current={page === "tasks" && filter === key ? "page" : undefined}>
               <Icon name={icon} size={17} /><span>{t(`view_${key}`)}</span><span className="nav-count">{counts[key]}</span>
             </button>
           ))}
           <div className="nav-divider" />
           {SECONDARY_VIEWS.map(({key, icon}) => (
-            <button key={key} className={`nav-item${page === "tasks" && filter === key ? " active" : ""}`} onClick={() => leaveSettings(() => setFilter(key))} aria-label={t(`view_${key}`)} title={t(`view_${key}`)} aria-current={page === "tasks" && filter === key ? "page" : undefined}>
+            <button key={key} className={`nav-item${page === "tasks" && filter === key ? " active" : ""}`} onClick={() => leaveSettings(() => { setFilter(key); setSearch(""); setCatFilter("all"); })} aria-label={t(`view_${key}`)} title={t(`view_${key}`)} aria-current={page === "tasks" && filter === key ? "page" : undefined}>
               <Icon name={icon} size={17} /><span>{t(`view_${key}`)}</span><span className={`nav-count${key === "failed" && counts.failed > 0 ? " has-errors" : ""}`}>{counts[key]}</span>
             </button>
           ))}
@@ -715,17 +743,23 @@ export function App() {
           <div className="page-heading">
             <h1>{page === "settings" ? t("settingsTitle") : page === "netdiag" ? t("netDiagTitle") : t(`view_${filter}`)}</h1>
             <span className="task-total">
-              {page === "settings" ? t("settingsDescription") : page === "netdiag" ? t("netDiagDesc") : t("taskCount").replace("{n}", String(counts[filter]))}
+              {page === "settings" ? t("settingsDescription") : page === "netdiag" ? t("netDiagDesc") : t("taskCount").replace("{n}", String(filtered.length))}
             </span>
           </div>
-          <div className={`header-speed-pill${counts.active > 0 ? " active" : ""}`} title={t("totalSpeedLabel")}>
-            <span className={`pulse-dot${counts.active > 0 ? " live" : ""}`} />
-            <span className="header-speed-label">{t("totalSpeedLabel")}</span>
-            <strong className="header-speed-val">{fmtSpeed(totalBps)}</strong>
-            {counts.active > 0 && (
-              <span className="header-active-badge">{t("activeDownloads").replace("{n}", String(counts.active))}</span>
-            )}
-          </div>
+          {page === "tasks" && (
+            <button type="button" className="density-toggle" aria-pressed={compact} onClick={() => {
+              const rows = rowsRef.current;
+              const offset = (rows?.scrollTop ?? 0) / rowHeight;
+              setCompact(!compact);
+              localStorage.setItem("compactRows", compact ? "off" : "on");
+              requestAnimationFrame(() => { if (rows) rows.scrollTop = offset * taskRowHeight(!compact, narrow); });
+            }}>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+                <path d={compact ? "M2 3h12M2 8h12M2 13h12" : "M2 2h12M2 6h12M2 10h12M2 14h12"} />
+              </svg>
+              {t("compactRows")}
+            </button>
+          )}
           {page !== "tasks" ? (
             <button type="button" onClick={() => leaveSettings()}>
               {t("backToTasks")}
@@ -755,7 +789,12 @@ export function App() {
           <section className="download-entry" aria-label={t("quickDownload")}>
             <form className="link-entry" onSubmit={e => { e.preventDefault(); void quickSubmit(true); }}>
               <Icon name="link" size={18} />
-              <input aria-label={t("quickLinkLabel")} value={draftUrl} disabled={quickBusy} onChange={e => setDraftUrl(e.target.value)} onPaste={e => {
+              <input ref={linkRef} title={t("linkKeys")} onKeyDown={e => {
+                if (e.key === "Enter" && e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void quickSubmit(false);
+                }
+              }} aria-label={t("quickLinkLabel")} value={draftUrl} disabled={quickBusy} onChange={e => setDraftUrl(e.target.value)} onPaste={e => {
                 const pasted = e.clipboardData.getData("text");
                 const extracted = extractLinksFromText(pasted);
                 if (extracted.length > 0 && (extracted.join(" ") !== pasted.trim() || /[\r\n]/.test(pasted))) {
@@ -765,8 +804,9 @@ export function App() {
                   setDraftUrl(draftUrl.slice(0, input.selectionStart ?? 0) + clean + draftUrl.slice(input.selectionEnd ?? draftUrl.length));
                 }
               }} placeholder={t("quickLinkPlaceholder")} />
-              <button type="button" className="entry-queue-btn" disabled={quickBusy || !draftUrl.trim()} onClick={() => void quickSubmit(false)}>{t("addToQueue")}</button>
-              <button className="primary" type="submit" disabled={quickBusy || !draftUrl.trim()}><Icon name="download" size={15} />{t(quickBusy ? "awaitingConfirm" : "downloadNow")}</button>
+              {draftUrl && <button type="button" className="icon-button entry-clear" aria-label={t("clearLinks")} disabled={quickBusy} onClick={() => { setDraftUrl(""); linkRef.current?.focus(); }}><Icon name="close" size={15} /></button>}
+              <button type="button" title="Shift + Enter" className="entry-queue-btn" disabled={quickBusy || !draftUrl.trim()} onClick={() => void quickSubmit(false)}>{t("addToQueue")}</button>
+              <button className="primary" type="submit" disabled={quickBusy || !draftUrl.trim()} title="Enter"><Icon name="download" size={15} />{t(quickBusy ? "awaitingConfirm" : "downloadNow")}</button>
               <button type="button" className="entry-more-btn" onClick={openAdd} title={t("downloadOptions")}>{t("moreOptions")}</button>
             </form>
           </section>
@@ -799,11 +839,19 @@ export function App() {
                 {filter === "failed" && counts.failed > 0 && <button onClick={retryAllFailed} disabled={busyOp !== null}><Icon name="retry" size={14} />{t("retryAllFailed")}</button>}
                 {filter === "done" && counts.done > 0 && <button onClick={clearDone} disabled={busyOp !== null}>{t("clearDone")}</button>}
               </div>
-              <div className="toolbar-secondary">
+              <button className="toolbar-toggle" aria-controls="task-tools" aria-expanded={toolsOpen}
+                onClick={() => setToolsOpen(open => !open)}>
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+                  <path d="M2 4h12M4 8h8M6 12h4" />
+                </svg>
+                {t("filterTools")}{catFilter !== "all" || sortKey ? " •" : ""}
+              </button>
+              <div id="task-tools" className={`toolbar-secondary${toolsOpen ? " expanded" : ""}`}>
                 {inTauri && (
                   <label className="conc-control" title={t("maxConcurrent")}>
                     <span>{t("concurrentTasksLabel")}</span>
                     <select
+                      aria-label={t("concurrentTasksLabel")}
                       value={String(queueSt?.max_concurrent ?? 1)}
                       onChange={(e) => void changeConcurrent(Number(e.target.value))}
                     >
@@ -851,7 +899,7 @@ export function App() {
                 <button onClick={selPause} disabled={busyOp !== null}>{t("pause")}</button>
                 <button onClick={selMoveToQueue} disabled={busyOp !== null}>{t("moveToQueue")}</button>
                 <button onClick={selRetry} disabled={busyOp !== null}>{t("retry")}</button>
-                <button onClick={selCancel} disabled={busyOp !== null}>{t("cancel")}</button>
+                <button onClick={() => { if (window.confirm(t("confirmCancelSelected"))) void selCancel(); }} disabled={busyOp !== null}>{t("cancel")}</button>
                 <button className="danger" onClick={selRemove} disabled={busyOp !== null}>{t("remove")}</button>
                 <div className="spacer" /><button className="icon-button" aria-label={t("clearSel")} title={t("clearSel")} onClick={() => setSelected(new Set())} disabled={busyOp !== null}><Icon name="close" size={15} /></button>
               </div>
@@ -866,16 +914,19 @@ export function App() {
                 <div aria-hidden="true">{[56, 38, 46].map((w, i) => <div className="skel-row" key={i}><span className="skel-file" /><div className="skel" style={{width: w + "%"}} /></div>)}</div>
               ) : inTauri && firstLoad ? null : filtered.length === 0 ? (
                 <div className="empty">
-                  <span className="empty-icon"><Icon name={search.trim() ? "search" : tasks.length === 0 ? "download" : "folder"} size={30} /></span>
+                  {tasks.length === 0 && !search.trim()
+                    ? <img src="/brand-mark.png" alt="" width="64" height="64" />
+                    : <span className="empty-icon"><Icon name={search.trim() ? "search" : "folder"} size={30} /></span>}
                   {search.trim() ? <><h3>{t("emptySearch")}</h3><p>{t("emptySearchHint")}</p><button onClick={() => setSearch("")}>{t("clearSearch")}</button></>
                   : tasks.length === 0 ? <><h3>{t("emptyTasksTitle")}</h3><p>{t("emptyTasksDescription")}</p><button className="primary" onClick={openAdd}><Icon name="plus" size={16} />{t("newTask")}</button><span className="empty-shortcut">Ctrl + N</span></>
                   : <><h3>{t("emptyFiltered")}</h3><button onClick={() => { setFilter("all"); setCatFilter("all"); }}>{t("clearFilter")}</button></>}
                 </div>
               ) : (
-                <div style={{height: filtered.length * ROW_H, position: "relative"}}>
-                  <div style={{transform: `translateY(${start * ROW_H}px)`}}>
+                <div style={{height: filtered.length * rowHeight, position: "relative"}}>
+                  <div style={{transform: `translateY(${start * rowHeight}px)`}}>
                     {visible.map((task, vi) => (
                       <TaskRow
+                        rowHeight={rowHeight}
                         key={task.id}
                         task={task}
                         onDetail={() => setDetailId(task.id)}
@@ -891,7 +942,7 @@ export function App() {
                 </div>
               )}
             </div>
-            <div className="list-footer"><span>{t("visibleTasks").replace("{n}", String(filtered.length))}</span><span>{t("taskDetailHint")}</span></div>
+
           </section>
             </>
           )}

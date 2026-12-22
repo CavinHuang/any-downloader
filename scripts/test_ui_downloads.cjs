@@ -111,6 +111,26 @@ async function mock(context) {
     });
     await page.waitForTimeout(700);
     await page.screenshot({animations:'disabled',path:path.join(output,'downloads-light.png')});
+    assert.ok(await page.locator('.brand-icon').evaluate(img => img.naturalWidth > 0));
+    const density = page.locator('.density-toggle');
+    const rowHeight = () => page.locator('.row').first().evaluate(row => row.clientHeight);
+    const compactHeight = await rowHeight();
+    await density.click();
+    assert.ok(await rowHeight() > compactHeight);
+    await density.click();
+    assert.equal(await rowHeight(), compactHeight);
+    await page.evaluate(() => {
+      const data = new DataTransfer();
+      data.setData('text/plain', 'https://example.com/alpha.zip\nhttps://example.com/beta.zip');
+      document.body.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+    });
+    const quick = page.locator('.link-entry input');
+    assert.equal(await quick.inputValue(),'https://example.com/alpha.zip https://example.com/beta.zip');
+    await page.locator('.entry-clear').click();
+    assert.equal(await quick.inputValue(),'');
+    await density.focus();
+    await page.keyboard.press('Control+l');
+    assert.ok(await quick.evaluate(el => el === document.activeElement));
     const metrics = await page.evaluate(() => {
       const rows = document.querySelector('.rows');
       return {top:rows.getBoundingClientRect().top,height:rows.clientHeight,overflow:document.documentElement.scrollWidth > innerWidth};
@@ -258,6 +278,11 @@ async function mock(context) {
     await page.evaluate(async () => { const {getToasts,dismissToast} = await import('/src/toast.ts'); getToasts().forEach(toast => dismissToast(toast.id)); });
     for (const [width,height] of [[1080,720],[860,540],[390,844]]) {
       await page.setViewportSize({width,height});
+      if (width <= 1000) {
+        await page.locator('.toolbar-toggle').click();
+        assert.ok(await page.locator('.conc-control select').isVisible());
+        await page.locator('.toolbar-toggle').click();
+      }
       await page.screenshot({animations:'disabled',path:path.join(output,'window-'+width+'.png')});
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
       if (width>=860) assert.equal(await page.locator('.task-downloading .c-speed').first().isVisible(),true);

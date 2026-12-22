@@ -1,27 +1,19 @@
 #!/usr/bin/env python3
-"""Render the approved forest AD mark as native icons at each display size.
-
-Source is branding/ad-forest.svg. That vector is pixel-identical at 1024px to
-branding/ad-logo-source.png, the approved candidate 01. The smaller icons are
-rendered directly from the vector, *not* resized from a screenshot or preview.
-
-Install design-time dependencies: python -m pip install cairosvg Pillow
-Run from repository root: python scripts/generate_ad_icons.py
-"""
+"""Render branding/flight.svg directly at each native desktop and extension size."""
 from io import BytesIO
 from pathlib import Path
 import struct
 
-import cairosvg
-from PIL import Image, ImageChops
+import resvg_py
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "branding" / "ad-forest.svg"
-SVG = SOURCE.read_bytes()
+SOURCE = ROOT / "branding" / "flight.svg"
+SVG = SOURCE.read_text(encoding="utf-8")
 
 
 def render(size: int) -> Image.Image:
-    bitmap = cairosvg.svg2png(bytestring=SVG, output_width=size, output_height=size)
+    bitmap = resvg_py.svg_to_bytes(svg_string=SVG, width=size, height=size)
     return Image.open(BytesIO(bitmap)).convert("RGBA")
 
 
@@ -31,10 +23,7 @@ def write_png(path: str, size: int) -> None:
     render(size).save(target, format="PNG", optimize=True)
 
 
-# Guard against accidentally changing the approved appearance during regeneration.
-reference = Image.open(ROOT / "branding" / "ad-logo-source.png").convert("RGBA")
-if reference.size != (1024, 1024) or ImageChops.difference(reference, render(1024)).getbbox():
-    raise ValueError("SVG no longer matches the approved 1024px AD artwork")
+write_png("branding/ad-logo-source.png", 1024)
 
 for size in (16, 32, 48, 128):
     write_png(f"extension/icons/{size}.png", size)

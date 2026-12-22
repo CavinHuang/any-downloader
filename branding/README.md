@@ -1,13 +1,8 @@
-# Anything Downloader · AD brand mark (Forest edition)
+# Anything Downloader · Flight
 
-## Approved artwork
-
-**01 · 深墨绿版** is the canonical logo. The two canonical sources are:
-
-- `branding/ad-forest.svg`: exact vector artwork, intended for rendering at native icon sizes.
-- `branding/ad-logo-source.png`: the approved 1024 × 1024 PNG. The 1024px SVG render is **pixel-identical** to this PNG, checked by the asset generator.
-
-The mark uses a dark forest-green rounded tile, a bright ivory **A**, and a sage **D**. The canvas outside the rounded tile is transparent, with no giant wallpaper-style glow or white rectangular matte. On Windows this provides clear contrast in 16–48px desktop icons.
+The white download arrow and two cyan speed lines share a blue rounded tile.
+Edit `branding/flight.svg` and regenerate all sizes including `ad-logo-source.png`.
+The previous Forest design is archived in `ad-forest.svg`.
 
 ## Where this icon is used
 
@@ -25,7 +20,7 @@ The mark uses a dark forest-green rounded tile, a bright ivory **A**, and a sage
 All icons are committed, so normal application builds do **not** require Python image dependencies.
 
 ```bash
-python -m pip install Pillow cairosvg
+python -m pip install Pillow resvg-py
 python scripts/generate_ad_icons.py
 python scripts/test_brand_icons.py
 ```
