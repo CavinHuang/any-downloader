@@ -153,6 +153,63 @@ impl Engine {
         })
     }
 
+    /// Download an internal HTTP artifact into a private, empty staging directory.
+    /// Share bandwidth and host feedback, but never publish a user task or completion event.
+    pub async fn download_artifact(
+        &self,
+        url: &str,
+        staging: &Path,
+        mut progress: impl FnMut(u64, Option<u64>),
+    ) -> Res<std::path::PathBuf> {
+        let mut opts = self.download_options_from_settings().await?;
+        opts.dir = staging.to_owned();
+        // The caller verifies a signature covering the entire artifact.
+        opts.spot_checks = 0;
+        let mut isolated = Self::open(Path::new(":memory:")).await?;
+        isolated.root = staging.to_owned();
+        isolated.limiter = self.limiter.clone();
+        isolated.global_override = self.global_override.clone();
+        isolated.host_limits = self.host_limits.clone();
+        for key in ["auto_speed_up", "max_auto_retry"] {
+            if let Some(value) = self.get_setting(key).await? {
+                isolated.set_setting(key, &value).await?;
+            }
+        }
+        let task = isolated
+            .create_task(CreateTask {
+                filename: Some("update.bin".into()),
+                kind: Some(TaskKind::Http),
+                ..CreateTask::of(url)
+            })
+            .await?;
+        let mut events = isolated.subscribe();
+        let transfer = isolated.download(&task.id, opts);
+        tokio::pin!(transfer);
+        let done = loop {
+            tokio::select! {
+                result = &mut transfer => break result?,
+                event = events.recv() => {
+                    if let Ok(EngineEvent::Progress { downloaded, total, .. }) = event {
+                        progress(downloaded, total);
+                    }
+                }
+            }
+        };
+        if done.status != TaskStatus::Done {
+            return Err(DownloadError::new(
+                ErrorKind::Internal,
+                "artifact download interrupted",
+            ));
+        }
+        let path = staging.join("update.bin");
+        let len = tokio::fs::metadata(&path)
+            .await
+            .map_err(|e| DownloadError::new(ErrorKind::FileAccessDenied, e.to_string()))?
+            .len();
+        progress(len, Some(len));
+        Ok(path)
+    }
+
     pub fn host_limits(&self) -> Arc<crate::hosts::HostLimits> {
         self.host_limits.clone()
     }

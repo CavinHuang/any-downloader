@@ -1069,7 +1069,9 @@ pub async fn check_app_update(
     upd_state: State<'_, AppUpdateState>,
 ) -> Result<Option<serde_json::Value>, String> {
     let proxy = state.engine.effective_proxy().await.map_err(str_err)?;
-    let mut builder = app.updater_builder();
+    let mut builder = app
+        .updater_builder()
+        .timeout(std::time::Duration::from_secs(20));
     if dl_net::is_direct_proxy(proxy.as_deref()) {
         builder = builder.no_proxy();
     } else if let Some(p) = proxy {
@@ -1088,28 +1090,21 @@ pub async fn check_app_update(
 #[tauri::command]
 pub async fn install_app_update(
     app: tauri::AppHandle,
+    state: State<'_, AppState>,
     upd_state: State<'_, AppUpdateState>,
 ) -> Result<(), String> {
-    let update = upd_state
-        .0
-        .lock()
-        .await
-        .take()
-        .ok_or_else(|| "no pending update".to_string())?;
-    let mut downloaded: u64 = 0;
-    update
-        .download_and_install(
-            |chunk_len, content_len| {
-                downloaded += chunk_len as u64;
-                let _ = app.emit(
-                    "app-update-progress",
-                    serde_json::json!({ "downloaded": downloaded, "total": content_len }),
-                );
-            },
-            || {},
-        )
-        .await
-        .map_err(|e| e.to_string())
+    let mut pending = upd_state.0.lock().await;
+    let update = pending.as_ref().ok_or("no pending update")?;
+    crate::app_update::install(&state.engine, update, |downloaded, total| {
+        let _ = app.emit(
+            "app-update-progress",
+            serde_json::json!({ "downloaded": downloaded, "total": total }),
+        );
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    *pending = None;
+    Ok(())
 }
 
 #[tauri::command]

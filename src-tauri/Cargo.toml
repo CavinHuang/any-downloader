@@ -16,6 +16,9 @@ tauri-plugin-autostart = "2"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-updater = "2"
+tempfile.workspace = true
+minisign-verify = "0.2.5"
+base64 = "0.22"
 tauri-plugin-process = "2"
 chrono = "0.4"
 reqwest.workspace = true
@@ -40,7 +43,6 @@ zip.workspace = true
 
 [dev-dependencies]
 dl-testserver.workspace = true
-tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"

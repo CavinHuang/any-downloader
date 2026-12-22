@@ -1984,3 +1984,60 @@ async fn silent_probe_and_stalled_tail_recover_without_manual_restart() {
     assert_eq!(done.status, TaskStatus::Done);
     assert!(std::fs::read(out.path().join("file")).unwrap() == data);
 }
+
+#[tokio::test]
+async fn artifact_recovers_without_user_queue_events() {
+    let data = make_data(4 * 1024 * 1024, 17);
+    let server = Server::start(
+        Source::mem(data.clone()),
+        ServerOptions {
+            kill_first_range_after: Some(16384),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let db = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = new_engine(&db).await;
+    engine.set_setting("proxy_mode", "direct").await.unwrap();
+    let mut events = engine.subscribe();
+    let mut last = (0, None);
+    let file = engine
+        .download_artifact(&server.url(), dir.path(), |n, t| last = (n, t))
+        .await
+        .unwrap();
+    assert_eq!(last, (data.len() as u64, Some(data.len() as u64)));
+    assert_eq!(std::fs::read(file).unwrap(), data);
+    assert!(engine.list_tasks(None).await.unwrap().is_empty());
+    assert!(events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn silent_backup_does_not_block_healthy_source() {
+    let primary = Server::start_mem(vec![7; 1024 * 1024]).unwrap();
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let db = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let engine = new_engine(&db).await;
+    let task = engine
+        .create_task(CreateTask {
+            mirrors: Some(vec![format!(
+                "http://{}/file",
+                silent.local_addr().unwrap()
+            )]),
+            ..CreateTask::of(primary.url())
+        })
+        .await
+        .unwrap();
+    let mut opts = out_opts(&out, 4);
+    opts.proxy = Some("direct".into());
+    let done = tokio::time::timeout(Duration::from_secs(3), engine.download(&task.id, opts))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.status, TaskStatus::Done);
+    assert_eq!(
+        std::fs::read(out.path().join("file")).unwrap(),
+        vec![7; 1024 * 1024]
+    );
+}

@@ -792,6 +792,26 @@ async fn phase(ctx: Arc<Ctx>, mirrors_raw: &[String]) -> Result<(), DriveErr> {
         return crate::dash::phase(ctx).await;
     }
 
+    // Start each backup once. Keep completed probes for failover and striping.
+    let mut mirror_set = tokio::task::JoinSet::new();
+    for (i, m) in mirrors_raw.iter().take(8).enumerate() {
+        if m == &task.url || mirrors_raw[..i].contains(m) {
+            continue;
+        }
+        let client = ctx.client.clone();
+        let url = m.clone();
+        let headers = ctx.task_headers.clone();
+        mirror_set.spawn(async move {
+            tokio::time::timeout(
+                Duration::from_secs(8),
+                probe::probe(&client, &url, &headers),
+            )
+            .await
+            .ok()?
+            .ok()
+        });
+    }
+
     let primary_probe = tokio::select! {
         _ = tokio::time::sleep(PROBE_TIMEOUT) => {
             tracing::warn!(task = %ctx.task_id, "download probe timed out");
@@ -816,29 +836,16 @@ async fn phase(ctx: Arc<Ctx>, mirrors_raw: &[String]) -> Result<(), DriveErr> {
             if mirrors_raw.is_empty() {
                 return Err(drive_from(primary_err));
             }
-            let mut fb_set = tokio::task::JoinSet::new();
-            for m in mirrors_raw.iter().take(8) {
-                if m == &task.url {
-                    continue;
-                }
-                let client = ctx.client.clone();
-                let url = m.clone();
-                let hdrs = ctx.task_headers.clone();
-                fb_set.spawn(async move {
-                    let fut = probe::probe(&client, &url, &hdrs);
-                    tokio::time::timeout(Duration::from_secs(8), fut).await
-                });
-            }
             let mut picked: Option<ProbeResult> = None;
             loop {
                 let next = tokio::select! {
                     _ = ctx.cancel.cancelled() => return Err(DriveErr::Paused),
-                    res = fb_set.join_next() => res,
+                    res = mirror_set.join_next() => res,
                 };
                 let Some(res) = next else {
                     break;
                 };
-                if let Ok(Ok(Ok(mp))) = res {
+                if let Ok(Some(mp)) = res {
                     tracing::warn!(
                         task = %ctx.task_id,
                         fallback = %mp.final_url,
@@ -881,34 +888,28 @@ async fn phase(ctx: Arc<Ctx>, mirrors_raw: &[String]) -> Result<(), DriveErr> {
         ctx
     };
 
-    // 并发探测多镜像：Range 可用且总长与主源一致才启用（超时 5s/个，失败跳过）
-    let mut mirrors: Vec<String> = Vec::new();
-    let mut mirror_set = tokio::task::JoinSet::new();
-    for m in mirrors_raw.iter().take(8) {
-        if m == &task.url || m == &probe.final_url {
-            continue;
-        }
-        let client = ctx.client.clone();
-        let url = m.clone();
-        let hdrs = ctx.task_headers.clone();
-        let expected_total = probe.total_bytes;
-        mirror_set.spawn(async move {
-            let fut = probe::probe(&client, &url, &hdrs);
-            match tokio::time::timeout(Duration::from_secs(5), fut).await {
-                Ok(Ok(mp)) if mp.segmented && mp.total_bytes == expected_total => {
-                    Some(mp.final_url)
-                }
-                _ => None,
-            }
-        });
-    }
-    while let Some(res) = mirror_set.join_next().await {
-        if let Ok(Some(u)) = res {
-            if u != probe.final_url && !mirrors.iter().any(|x| x == &u) {
-                mirrors.push(u);
+    // Limit extra startup latency once a usable source is available.
+    let mut mirrors = Vec::new();
+    let grace = Duration::from_millis(probe.ttfb_ms.clamp(350, 1000));
+    let deadline = tokio::time::sleep(grace);
+    tokio::pin!(deadline);
+    while probe.segmented && !mirror_set.is_empty() {
+        let next = tokio::select! {
+            _ = ctx.cancel.cancelled() => return Err(DriveErr::Paused),
+            _ = &mut deadline => break,
+            res = mirror_set.join_next() => res,
+        };
+        if let Some(Ok(Some(mp))) = next {
+            if mp.segmented
+                && mp.total_bytes == probe.total_bytes
+                && mp.final_url != probe.final_url
+                && !mirrors.contains(&mp.final_url)
+            {
+                mirrors.push(mp.final_url);
             }
         }
     }
+    drop(mirror_set);
     if !mirrors.is_empty() || used_fallback_mirror {
         tracing::info!(
             count = mirrors.len() + 1,
@@ -1404,12 +1405,13 @@ async fn download_segmented(
             let mut misses = 0;
             let mut settling = true;
             let settle = preempt_after.min(Duration::from_millis(750));
+            let sample = if settle <= Duration::from_millis(250) {
+                Duration::from_millis(150)
+            } else {
+                Duration::from_millis(300)
+            };
             loop {
-                let delay = if settling {
-                    settle
-                } else {
-                    Duration::from_millis(300)
-                };
+                let delay = if settling { settle } else { sample };
                 tokio::select! {
                     biased;
                     _ = s_cancel.cancelled() => break,
@@ -1425,15 +1427,25 @@ async fn download_segmented(
                 }
                 let bytes = s_shared.received_bytes.load(Ordering::Relaxed);
                 let elapsed = last_sample.elapsed().as_secs_f64();
-                let rate = bytes.saturating_sub(last_bytes) as f64 / elapsed;
-                last_sample = Instant::now();
-                last_bytes = bytes;
+                let delta = bytes.saturating_sub(last_bytes);
                 let live = s_shared.live_workers.load(Ordering::Acquire);
                 if live == 0 {
                     break;
                 }
+                // Only fast, fully active lanes can use a half-length sample.
+                // Accumulate slower / uneven transfers over the full window.
+                let receiving = s_planner.receiving_count();
+                if !settling
+                    && elapsed < 0.3
+                    && (receiving < live || delta < live as u64 * 128 * 1024)
+                {
+                    continue;
+                }
+                let rate = delta as f64 / elapsed;
+                last_sample = Instant::now();
+                last_bytes = bytes;
                 // Do not mistake connection setup or a stalled server for spare capacity.
-                if settling || rate == 0.0 || s_planner.receiving_count() * 4 < live * 3 {
+                if settling || rate == 0.0 || receiving * 4 < live * 3 {
                     settling = false;
                     continue;
                 }
@@ -1997,31 +2009,20 @@ async fn stream_range(
                 continue 'requests;
             }
             206 => {
-                if let Some((start, cr_total)) = resp
-                    .headers()
-                    .get(reqwest::header::CONTENT_RANGE)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(parse_content_range)
-                {
-                    let total_mismatch =
-                        primary_total.is_some() && cr_total.is_some() && cr_total != primary_total;
-                    if start != cursor || total_mismatch {
-                        attempts += 1;
-                        drop(resp);
-                        tracing::debug!(
-                            expected = cursor,
-                            got = start,
-                            expected_total = ?primary_total,
-                            got_total = ?cr_total,
-                            "content-range mismatch, retrying"
-                        );
-                        if !sleep_or_cancel(&ctx.cancel, backoff(attempts)).await {
-                            flush_batch(&mut batch_buf, &mut batch_start, &mut batch_opened, wtx)
-                                .await?;
-                            return Ok(StreamOutcome::Aborted);
-                        }
-                        continue 'requests;
+                if !valid_partial_response(&resp, cursor, primary_total) {
+                    attempts += 1;
+                    drop(resp);
+                    if mirrors.len() > 1 {
+                        record_mirror_failure(shared, midx);
+                        midx = pick_mirror_excluding(shared, mirrors, Some(midx));
                     }
+                    tracing::debug!(expected = cursor, "invalid content-range, retrying");
+                    if !sleep_or_cancel(&ctx.cancel, backoff(attempts)).await {
+                        flush_batch(&mut batch_buf, &mut batch_start, &mut batch_opened, wtx)
+                            .await?;
+                        return Ok(StreamOutcome::Aborted);
+                    }
+                    continue 'requests;
                 }
             }
             200 => {
@@ -2506,7 +2507,12 @@ async fn stream_whole(
                     return Ok(StreamOutcome::Aborted);
                 }
             }
-            206 => {}
+            206 => {
+                if !valid_partial_response(&resp, cursor, total) {
+                    // Never append an unrelated slice after a sequential connection reset.
+                    return Ok(StreamOutcome::Aborted);
+                }
+            }
             s => match classify_status(s) {
                 Some(kind) if kind.is_retryable() => {
                     attempts += 1;
@@ -2544,12 +2550,17 @@ async fn stream_whole(
             }
         }
         loop {
+            let idle = if total.is_some_and(|len| len.saturating_sub(cursor) <= 1024 * 1024) {
+                TAIL_STALL
+            } else {
+                STALL_TIMEOUT
+            };
             let chunk = tokio::select! {
                 _ = ctx.cancel.cancelled() => {
                     flush_batch(&mut batch_buf, &mut batch_start, &mut batch_opened, &wtx).await?;
                     return Ok(StreamOutcome::Done(cursor));
                 }
-                r = tokio::time::timeout(STALL_TIMEOUT, resp.chunk()) => match r {
+                r = tokio::time::timeout(idle, resp.chunk()) => match r {
                     Err(_) if attempts > 0 => return Err(ErrorKind::NetworkConnectTimeout),
                     Err(_) => None,
                     Ok(Err(_)) => None,
@@ -2667,6 +2678,18 @@ async fn verify_resume_overlap(ctx: &Ctx, part: &Path, final_url: &str, segs: &[
     let tail_start = seg.cursor() - tail_len;
     if !windows.contains(&(tail_start, tail_len)) {
         windows.push((tail_start, tail_len));
+    }
+    if let &[(a, alen), (b, blen)] = windows.as_slice() {
+        let cap = url::Url::parse(final_url)
+            .ok()
+            .and_then(|url| ctx.engine.host_limits().cap(url.host_str()?));
+        if ctx.opts.segments > 1 && cap != Some(1) {
+            let (head, tail) = tokio::join!(
+                compare_remote_range(ctx, part, final_url, a, alen),
+                compare_remote_range(ctx, part, final_url, b, blen)
+            );
+            return head && tail;
+        }
     }
     for (start, len) in windows {
         if !compare_remote_range(ctx, part, final_url, start, len).await {
@@ -2931,17 +2954,34 @@ fn classify_io(e: &std::io::Error) -> ErrorKind {
     }
 }
 
-fn parse_content_range(v: &str) -> Option<(u64, Option<u64>)> {
-    let spec = v.trim().strip_prefix("bytes ")?;
+fn valid_partial_response(resp: &reqwest::Response, cursor: u64, expected: Option<u64>) -> bool {
+    resp.headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_content_range)
+        .is_some_and(|(start, end, total)| {
+            start == cursor
+                && expected.zip(total).is_none_or(|(a, b)| a == b)
+                && resp.content_length().is_none_or(|len| len == end - start)
+        })
+}
+
+// Return an exclusive end, like Segment::end.
+fn parse_content_range(v: &str) -> Option<(u64, u64, Option<u64>)> {
+    let (unit, spec) = v.trim().split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
     let (range_part, total_part) = spec.split_once('/')?;
-    let (start_part, _) = range_part.split_once('-')?;
+    let (start_part, end_part) = range_part.split_once('-')?;
     let start = start_part.trim().parse::<u64>().ok()?;
+    let end = end_part.trim().parse::<u64>().ok()?.checked_add(1)?;
     let total = if total_part.trim() == "*" {
         None
     } else {
         Some(total_part.trim().parse::<u64>().ok()?)
     };
-    Some((start, total))
+    (start < end && total.is_none_or(|len| end <= len)).then_some((start, end, total))
 }
 
 fn backoff(attempts: u32) -> Duration {
@@ -3125,6 +3165,20 @@ pub(crate) fn parse_http_date(s: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reject_impossible_content_ranges() {
+        assert_eq!(parse_content_range("Bytes 2-9/10"), Some((2, 10, Some(10))));
+        assert_eq!(parse_content_range("bytes 0-0/*"), Some((0, 1, None)));
+        for bad in [
+            "bytes 3-1/10",
+            "bytes 0-10/10",
+            "bytes 0-18446744073709551615/*",
+            "bytes 0-X/10",
+        ] {
+            assert!(parse_content_range(bad).is_none());
+        }
+    }
 
     #[test]
     fn ramp_checks_gain_remaining_time_and_connection_budget() {
