@@ -1942,34 +1942,31 @@ async fn stream_range(
                     continue 'requests;
                 }
                 let other_recv = others_receiving();
-                if !receiving.load(Ordering::Acquire) && other_recv > 0 && mirrors.len() == 1 {
-                    if matches!(
+                if !receiving.load(Ordering::Acquire)
+                    && other_recv > 0
+                    && mirrors.len() == 1
+                    && matches!(
                         e,
                         ErrorKind::NetworkConnectionReset | ErrorKind::NetworkConnectTimeout
-                    ) {
-                        shared.refused.store(true, Ordering::Relaxed);
-                        if let Some(cap) = ctx.engine.host_limits().refused(&host, other_recv) {
-                            if planner.active_count() > cap {
-                                flush_batch(
-                                    &mut batch_buf,
-                                    &mut batch_start,
-                                    &mut batch_opened,
-                                    wtx,
-                                )
+                    )
+                {
+                    shared.refused.store(true, Ordering::Relaxed);
+                    if let Some(cap) = ctx.engine.host_limits().refused(&host, other_recv) {
+                        if planner.active_count() > cap {
+                            flush_batch(&mut batch_buf, &mut batch_start, &mut batch_opened, wtx)
                                 .await?;
-                                flushed_cursor.store(cursor, Ordering::Release);
-                                let remaining_end = stop_at.load(Ordering::Acquire);
-                                guard.disarm();
-                                planner.requeue_and_finish(
-                                    guard.id,
-                                    Segment {
-                                        start: cursor,
-                                        end: remaining_end,
-                                        written: 0,
-                                    },
-                                );
-                                return Ok(StreamOutcome::Retired);
-                            }
+                            flushed_cursor.store(cursor, Ordering::Release);
+                            let remaining_end = stop_at.load(Ordering::Acquire);
+                            guard.disarm();
+                            planner.requeue_and_finish(
+                                guard.id,
+                                Segment {
+                                    start: cursor,
+                                    end: remaining_end,
+                                    written: 0,
+                                },
+                            );
+                            return Ok(StreamOutcome::Retired);
                         }
                     }
                 }

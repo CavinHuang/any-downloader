@@ -124,7 +124,7 @@ async fn adaptive_video_pool_scales_and_preserves_order() {
             }
             let data = std::fs::read(out.path().join("video.mp4")).unwrap();
             assert_eq!(data.len(), (COUNT + 1) * 16384);
-            for (i, chunk) in data.chunks_exact(16384).enumerate() {
+            for (i, chunk) in data.chunks(16384).enumerate() {
                 assert_eq!(chunk, segment(i as u8));
             }
         }
