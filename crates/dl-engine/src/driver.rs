@@ -1,7 +1,7 @@
 //! HTTP 直链下载驱动（DESIGN §5.3/§5.5/§5.6）。
 //!
 //! 核心机制（参照 MisterDownloadManager / Ghost-Downloader-3）：
-//! - 每个 worker 持有独立 HTTP/1.1 TCP 连接池（避免 HTTP/2 单连接多路复用瓶颈）；
+//! - 同一任务的 worker 共享 HTTP/1.1 TCP 连接池（避免 HTTP/2 单连接多路复用瓶颈）；
 //! - 零断连动态分段窃取（SegmentPlanner + AtomicU64 stop_at）：空闲 worker 从最大
 //!   活跃段切走后半段，victim 仅原子收紧 stop_at，不中断连接即可无缝让出区间；
 //! - 单写者线程 + 有界异步背压 + 强制完整性校验。
@@ -156,6 +156,7 @@ struct LinkMeter {
 }
 
 struct Shared {
+    refused: AtomicBool,
     no_range_fallback: AtomicBool,
     fatal: Mutex<Option<ErrorKind>>,
     task_downloaded: AtomicU64,
@@ -176,6 +177,7 @@ struct Shared {
 impl Shared {
     fn new(etag: Option<String>, last_modified: Option<String>) -> Self {
         Shared {
+            refused: AtomicBool::new(false),
             no_range_fallback: AtomicBool::new(false),
             fatal: Mutex::new(None),
             task_downloaded: AtomicU64::new(0),
@@ -1195,6 +1197,20 @@ async fn wait_all_workers_done(shared: &Shared) {
     }
 }
 
+// Require at least one third of the proportional throughput gain.
+fn worthwhile_gain(before: usize, old_rate: f64, live: usize, rate: f64) -> bool {
+    live > before && rate > old_rate * (1.0 + (live - before) as f64 / (3.0 * before as f64))
+}
+
+fn expansion(live: usize, left: u64, rate: f64, settle: Duration) -> usize {
+    // Avoid extra handshakes when the current connections can finish sooner.
+    if left as f64 <= rate * (settle.as_secs_f64() + 0.5) {
+        return 0;
+    }
+    let capacity = (left / STEAL_MIN_HALF).min(MAX_SEGMENTS as u64) as usize;
+    capacity.saturating_sub(live).min(live.div_ceil(2))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn download_segmented(
     ctx: Arc<Ctx>,
@@ -1221,7 +1237,8 @@ async fn download_segmented(
         let eshared = shared.clone();
         let progress = writer.progress();
         let etotal = primary.total_bytes;
-        tokio::spawn(emit_progress(ectx, eshared, progress, etotal));
+        let resumed = initial_segs.iter().map(|s| s.written).sum();
+        tokio::spawn(emit_progress(ectx, eshared, progress, etotal, resumed));
     }
 
     let ranges: Vec<Segment> = initial_segs
@@ -1233,6 +1250,7 @@ async fn download_segmented(
             written: 0,
         })
         .collect();
+    let remaining: u64 = ranges.iter().map(Segment::remaining).sum();
     let planner = Arc::new(SegmentPlanner::new(ranges, total_seg_count));
     let host = url::Url::parse(&primary.final_url)
         .ok()
@@ -1242,6 +1260,28 @@ async fn download_segmented(
     let mut worker_count = ctx.opts.segments.clamp(1, MAX_SEGMENTS);
     if let Some(cap) = learned_cap {
         worker_count = worker_count.min(cap.max(1));
+    }
+    // Respect explicit single-stream mode and avoid learning from mixed mirrors.
+    let adaptive = worker_count > 1
+        && worker_count < MAX_SEGMENTS
+        && remaining >= 8 * 1024 * 1024
+        && learned_cap.is_none()
+        && !ctx.limiter.is_limited()
+        && ctx
+            .engine
+            .get_setting("auto_speed_up")
+            .await
+            .ok()
+            .flatten()
+            .as_deref()
+            != Some("off");
+    if adaptive && mirrors.len() == 1 {
+        worker_count = ctx
+            .engine
+            .host_limits()
+            .warm_start(&host, worker_count)
+            .min(MAX_SEGMENTS)
+            .min((remaining / STEAL_MIN_HALF) as usize);
     }
     shared.active_workers.store(worker_count, Ordering::Relaxed);
     shared.live_workers.store(worker_count, Ordering::Release);
@@ -1265,26 +1305,8 @@ async fn download_segmented(
         ));
     }
 
-    // Ghost-Downloader-3 自适应提速监督：网速稳定且未被限速/未触及主机上限时，逐步扩增 worker
     let sup_cancel = ctx.cancel.child_token();
-    let auto_speed_up = ctx
-        .engine
-        .get_setting("auto_speed_up")
-        .await
-        .ok()
-        .flatten()
-        .map(|v| v != "off")
-        .unwrap_or(true);
-    let rate_limited = ctx.opts.task_bps.unwrap_or(0) > 0
-        || ctx.opts.global_bps.unwrap_or(0) > 0
-        || ctx.engine.has_global_rate_override();
-    if auto_speed_up
-        && primary.total_bytes.unwrap_or(0) >= 8 * 1024 * 1024
-        && !rate_limited
-        && worker_count < MAX_SEGMENTS
-        && learned_cap.is_none()
-        && !mirrors.is_empty()
-    {
+    if adaptive && worker_count < MAX_SEGMENTS {
         let s_ctx = ctx.clone();
         let s_client = worker_client.clone();
         let s_shared = shared.clone();
@@ -1294,66 +1316,65 @@ async fn download_segmented(
         let s_host = host.clone();
         let s_cancel = sup_cancel.clone();
         tokio::spawn(async move {
-            let mut history: Vec<u64> = Vec::with_capacity(5);
-            let mut last_bytes = s_shared.received_bytes.load(Ordering::Relaxed);
-            let mut baseline: Option<(usize, f64, Instant)> = None;
+            let mut last_bytes = 0;
+            let mut last_sample = Instant::now();
+            let mut baseline = None;
+            let mut misses = 0;
+            let mut settling = true;
+            let settle = preempt_after.min(Duration::from_millis(750));
             loop {
+                let delay = if settling {
+                    settle
+                } else {
+                    Duration::from_millis(300)
+                };
                 tokio::select! {
+                    biased;
                     _ = s_cancel.cancelled() => break,
-                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                    _ = tokio::time::sleep(delay) => {}
                 }
                 if s_shared.has_fatal()
                     || s_shared.no_range_fallback.load(Ordering::Relaxed)
+                    || s_shared.refused.load(Ordering::Relaxed)
+                    || s_ctx.limiter.is_limited()
                     || s_ctx.engine.host_limits().cap(&s_host).is_some()
                 {
                     break;
                 }
-                let cur_bytes = s_shared.received_bytes.load(Ordering::Relaxed);
-                let delta = cur_bytes.saturating_sub(last_bytes);
-                last_bytes = cur_bytes;
-                history.push(delta);
-                if history.len() > 5 {
-                    history.remove(0);
-                }
-                if history.len() < 5 {
-                    continue;
-                }
-                let avg = history.iter().map(|&v| v as f64).sum::<f64>() / 5.0;
-                if avg <= 0.0 {
-                    continue;
-                }
-                let max_dev = history
-                    .iter()
-                    .map(|&v| (v as f64 - avg).abs() / avg)
-                    .fold(0.0f64, f64::max);
-                if max_dev > 0.20 {
-                    continue;
-                }
-                if let Some((init_workers, init_speed, since)) = baseline {
-                    if since.elapsed() <= Duration::from_secs(5) {
-                        continue;
-                    }
-                    let cur_live = s_shared.live_workers.load(Ordering::Acquire);
-                    let worker_ratio =
-                        (cur_live.saturating_sub(init_workers)) as f64 / init_workers.max(1) as f64;
-                    let speed_ratio = (avg - init_speed) / init_speed.max(1.0);
-                    if worker_ratio <= 0.0 || speed_ratio < 0.5 * worker_ratio {
-                        tracing::debug!(worker_ratio, speed_ratio, "auto speed-up plateau reached");
-                        break;
-                    }
-                    baseline = None;
-                    history.clear();
-                    continue;
-                }
-                let cur_live = s_shared.live_workers.load(Ordering::Acquire);
-                if cur_live >= MAX_SEGMENTS || !s_planner.has_splittable(STEAL_MIN_HALF) {
-                    continue;
-                }
-                let add = (MAX_SEGMENTS - cur_live).min(4);
-                if add == 0 {
+                let bytes = s_shared.received_bytes.load(Ordering::Relaxed);
+                let elapsed = last_sample.elapsed().as_secs_f64();
+                let rate = bytes.saturating_sub(last_bytes) as f64 / elapsed;
+                last_sample = Instant::now();
+                last_bytes = bytes;
+                let live = s_shared.live_workers.load(Ordering::Acquire);
+                if live == 0 {
                     break;
                 }
-                baseline = Some((cur_live, avg, Instant::now()));
+                // Do not mistake connection setup or a stalled server for spare capacity.
+                if settling || rate == 0.0 || s_planner.receiving_count() * 4 < live * 3 {
+                    settling = false;
+                    continue;
+                }
+                if let Some((before, prev_rate)) = baseline {
+                    if !worthwhile_gain(before, prev_rate, live, rate) {
+                        misses += 1;
+                        if misses >= 2 {
+                            break;
+                        }
+                        continue;
+                    }
+                    if s_mirrors.len() == 1 {
+                        s_ctx.engine.host_limits().remember_gain(&s_host, live);
+                    }
+                }
+                let left = remaining.saturating_sub(bytes);
+                let add = expansion(live, left, rate, settle);
+                if add == 0 || !s_planner.has_splittable(STEAL_MIN_HALF) {
+                    break;
+                }
+                baseline = Some((live, rate));
+                misses = 0;
+                settling = true;
                 s_shared.live_workers.fetch_add(add, Ordering::AcqRel);
                 s_shared.active_workers.fetch_add(add, Ordering::Relaxed);
                 for _ in 0..add {
@@ -1426,12 +1447,11 @@ async fn emit_progress(
     shared: Arc<Shared>,
     mut progress: tokio::sync::watch::Receiver<dl_io::WriterProgress>,
     total: Option<u64>,
+    mut last: u64,
 ) {
-    let mut last = 0u64;
     let mut last_t = Instant::now();
     let mut bps = 0f64;
     let mut last_persisted = Instant::now();
-    let mut has_sample = false;
     loop {
         if progress.changed().await.is_err() {
             break;
@@ -1440,12 +1460,6 @@ async fn emit_progress(
         let now = snap.downloaded;
         let dt = last_t.elapsed().as_secs_f64();
         if dt >= 0.1 {
-            if !has_sample {
-                has_sample = true;
-                last = now;
-                last_t = Instant::now();
-                continue;
-            }
             let inst = (now.saturating_sub(last)) as f64 / dt;
             bps = if bps == 0.0 {
                 inst
@@ -1757,10 +1771,6 @@ async fn stream_range(
     let mut batch_buf: Vec<u8> = Vec::with_capacity(WRITE_BATCH);
     let mut batch_start = cursor;
     let mut batch_opened = Instant::now();
-    let rate_limited = ctx.opts.task_bps.unwrap_or(0) > 0
-        || ctx.opts.global_bps.unwrap_or(0) > 0
-        || ctx.engine.has_global_rate_override();
-
     let others_receiving = || {
         let self_recv = receiving.load(Ordering::Acquire);
         let total_recv = planner.receiving_count();
@@ -1843,6 +1853,7 @@ async fn stream_range(
                         kind,
                         ErrorKind::NetworkConnectionReset | ErrorKind::NetworkConnectTimeout
                     ) {
+                        shared.refused.store(true, Ordering::Relaxed);
                         if let Some(cap) = ctx.engine.host_limits().refused(&host, other_recv) {
                             if planner.active_count() > cap {
                                 flush_batch(
@@ -1981,6 +1992,9 @@ async fn stream_range(
             }
             s => {
                 let other_recv = others_receiving();
+                if matches!(s, 403 | 429 | 503) {
+                    shared.refused.store(true, Ordering::Relaxed);
+                }
                 if matches!(s, 403 | 429 | 503)
                     && !receiving.load(Ordering::Acquire)
                     && other_recv > 0
@@ -2214,13 +2228,13 @@ async fn stream_range(
             }
 
             // MDM 慢连接淘汰：连接稳定运行 >= 2s 且远低于公平带宽份额、且剩余耗时 > 2s 时主动重连/切最快镜像
-            if !rate_limited {
+            if pace.elapsed() >= SHED_GRACE {
                 let best_one = shared.best_speed.load(Ordering::Relaxed);
                 let link_best = shared.link_meter.lock().unwrap().best;
                 let recv_cnt = planner.receiving_count();
                 let bar = shed_bar(best_one, link_best, recv_cnt);
                 let left = end_now.saturating_sub(cursor);
-                if too_slow(pace.speed(), pace.elapsed(), bar, left) {
+                if too_slow(pace.speed(), pace.elapsed(), bar, left) && !ctx.limiter.is_limited() {
                     tracing::debug!(
                         speed = pace.speed(),
                         bar,
@@ -2266,7 +2280,7 @@ async fn download_sequential(
             let ectx = ctx.clone();
             let eshared = shared.clone();
             let progress = writer.progress();
-            tokio::spawn(emit_progress(ectx, eshared, progress, total));
+            tokio::spawn(emit_progress(ectx, eshared, progress, total, 0));
         }
 
         let result = stream_whole(&ctx, target_url, total, writer.tx()).await;
@@ -2621,29 +2635,40 @@ async fn verify(
                     offsets.push(off);
                 }
             }
-            for off in offsets {
-                match spot_check(ctx, &paths.part, final_url, off, len).await {
-                    Ok(()) => {}
-                    Err(e) if e.kind == ErrorKind::Internal => {
-                        tracing::warn!(
-                            task = %ctx.task_id,
-                            offset = off,
-                            error = %e,
-                            "spot check byte mismatch; restarting download"
-                        );
-                        let _ = ctx
-                            .engine
-                            .transition(
-                                &ctx.task_id,
-                                TaskStatus::WaitingRetry,
-                                Some(ErrorKind::Internal),
-                            )
-                            .await;
-                        cleanup_partial(paths);
-                        return Err(DriveErr::Restart);
-                    }
-                    Err(e) => {
-                        tracing::warn!(offset = off, error = %e, "spot check network error ignored");
+            let cap = url::Url::parse(final_url)
+                .ok()
+                .and_then(|url| ctx.engine.host_limits().cap(url.host_str()?));
+            let parallel = ctx.opts.segments > 1 && cap != Some(1);
+            for pair in offsets.chunks(if parallel { 2 } else { 1 }) {
+                let check = |off| spot_check(ctx, &paths.part, final_url, off, len);
+                let (first, second) = match pair {
+                    &[a, b] => tokio::join!(check(a), check(b)),
+                    _ => (check(pair[0]).await, Ok(())),
+                };
+                for (&off, result) in pair.iter().zip([first, second]) {
+                    match result {
+                        Ok(()) => {}
+                        Err(e) if e.kind == ErrorKind::Internal => {
+                            tracing::warn!(
+                                task = %ctx.task_id,
+                                offset = off,
+                                error = %e,
+                                "spot check byte mismatch; restarting download"
+                            );
+                            let _ = ctx
+                                .engine
+                                .transition(
+                                    &ctx.task_id,
+                                    TaskStatus::WaitingRetry,
+                                    Some(ErrorKind::Internal),
+                                )
+                                .await;
+                            cleanup_partial(paths);
+                            return Err(DriveErr::Restart);
+                        }
+                        Err(e) => {
+                            tracing::warn!(offset = off, error = %e, "spot check network error ignored");
+                        }
                     }
                 }
             }
@@ -2974,6 +2999,19 @@ pub(crate) fn parse_http_date(s: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ramp_checks_gain_remaining_time_and_connection_budget() {
+        let settle = Duration::from_millis(200);
+        let mib = 1024 * 1024;
+        assert_eq!(expansion(8, 64 * mib, 16e6, settle), 4);
+        assert_eq!(expansion(27, 64 * mib, 16e6, settle), 5);
+        assert_eq!(expansion(32, 64 * mib, 16e6, settle), 0);
+        assert_eq!(expansion(8, 8 * mib, 16e6, settle), 0);
+        assert_eq!(expansion(8, 2 * mib, 1e6, settle), 0);
+        assert!(worthwhile_gain(8, 16e6, 12, 23e6));
+        assert!(!worthwhile_gain(8, 16e6, 12, 17e6));
+    }
 
     #[test]
     fn shed_bar_shares_link_fairly_across_receiving_workers() {
