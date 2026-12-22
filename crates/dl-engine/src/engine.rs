@@ -608,6 +608,19 @@ impl Engine {
             .await;
             c.active.store(false, Ordering::Relaxed);
             self.queue_notify.notify_waiters();
+            if let Err(e) = &result {
+                if !matches!(e.kind, ErrorKind::LiveUnsupported) {
+                    let status = match &e.kind {
+                        ErrorKind::Http { status, .. } => Some(*status),
+                        _ => None,
+                    };
+                    let will_retry =
+                        e.kind.is_retryable() && attempt < retries && !c.token.is_cancelled();
+                    tracing::warn!(task = %id, code = e.kind.code(), http_status = ?status,
+                        retries_used = attempt, retries_allowed = retries, will_retry,
+                        "download attempt failed");
+                }
+            }
             match result {
                 // 直播 HLS/DASH（无 #EXT-X-ENDLIST / type="dynamic"）HTTP 驱动不支持 → 自动转 yt-dlp
                 // 托管录制（yt-dlp 原生支持直播/回放）。一次性重路由，不计重试。

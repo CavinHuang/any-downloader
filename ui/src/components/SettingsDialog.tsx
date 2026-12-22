@@ -425,6 +425,7 @@ export function SettingsDialog({
                       />
                       <span>{t("autoSpeedUp")}</span>
                     </label>
+                    <div className="hint" style={{ marginTop: 6 }}>{t("autoSpeedUpHint")}</div>
                     <label className="settings-check">
                       <input
                         type="checkbox"

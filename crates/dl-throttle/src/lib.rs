@@ -90,6 +90,10 @@ impl Limiter {
         Limiter::default()
     }
 
+    pub fn is_limited(&self) -> bool {
+        self.global.lock().unwrap().is_some() || self.task.lock().unwrap().is_some()
+    }
+
     /// 单次获取额度的推荐上限：桶 burst 恒 ≥ 此值，保证全额可满足。
     pub const ACQUIRE_CAP: u64 = 256 * 1024;
 
@@ -177,11 +181,16 @@ mod tests {
         let worker = one.clone();
         let other = root.with_task(None);
         one.set_task_rate(Some(1));
+        assert!(worker.is_limited());
+        assert!(!other.is_limited());
         assert!(worker.try_acquire(TASK_BURST).is_none());
         assert!(worker.try_acquire(1).is_some());
         assert!(other.try_acquire(1).is_none());
         one.set_task_rate(None);
+        assert!(!worker.is_limited());
         assert!(worker.try_acquire(1).is_none());
+        root.set_global_rate(Some(100));
+        assert!(other.is_limited());
     }
 
     #[tokio::test]

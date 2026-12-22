@@ -38,8 +38,10 @@ dl-throttle.workspace = true
 dl-ytdlp.workspace = true
 
 [dev-dependencies]
+h2 = "0.4"
+http = "1"
+bytes = "1"
 tempfile.workspace = true
 tracing-subscriber.workspace = true
 dl-model.workspace = true
 dl-testserver.workspace = true
-

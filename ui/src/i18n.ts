@@ -175,6 +175,8 @@ const zh: Dict = {
   saved: "已保存",
   status_queued: "排队中",
   status_probing: "探测中",
+  status_reprobing: "重新探测中",
+  status_waiting_data: "等待数据",
   status_downloading: "下载中",
   status_paused: "已暂停",
   status_waiting_retry: "等待重试",
@@ -389,7 +391,8 @@ const zh: Dict = {
   speedUnitKB: "KB/s",
   speedUnitMB: "MB/s",
   liveSegments: "实时分段",
-  autoSpeedUp: "智能动态加速（自动探测最优线程数）",
+  autoSpeedUp: "根据下载速度自动调整并发",
+  autoSpeedUpHint: "分段直链（启动时剩余至少 8 MiB）、HLS 和 DASH 最高支持 32 路并发。限速或分段数设为 1 时不会自动增加。",
   segConnections: "分段连接详情",
   segDone: "已完成",
   totalSpeedLabel: "总下载速度",
@@ -681,6 +684,8 @@ const en: Dict = {
   saved: "Saved",
   status_queued: "Queued",
   status_probing: "Probing",
+  status_reprobing: "Rechecking source",
+  status_waiting_data: "Waiting for data",
   status_downloading: "Downloading",
   status_paused: "Paused",
   status_waiting_retry: "Waiting retry",
@@ -893,7 +898,8 @@ const en: Dict = {
   speedUnitKB: "KB/s",
   speedUnitMB: "MB/s",
   liveSegments: "Live segments",
-  autoSpeedUp: "Adaptive auto speed-up (auto-scale threads)",
+  autoSpeedUp: "Adjust concurrency based on download speed",
+  autoSpeedUpHint: "Range downloads starting with at least 8 MiB left, HLS and DASH can use up to 32 parallel requests. Speed limits or a single segment prevent increases.",
   segConnections: "Connections",
   segDone: "Done",
   totalSpeedLabel: "Total speed",
@@ -1017,6 +1023,12 @@ const lang = navigator.language.toLowerCase().startsWith("zh") ? zh : en;
 document.documentElement.lang = lang === zh ? "zh-CN" : "en";
 
 export const t = (key: string): string => lang[key] ?? zh[key] ?? key;
+
+export function transferStatus(status: string, downloaded: number, bps: number) {
+  if (status === "probing" && downloaded > 0) return t("status_reprobing");
+  if (status === "downloading" && bps === 0) return t("status_waiting_data");
+  return t("status_" + status);
+}
 
 export function errorCodeOf(err: unknown): string | null {
   if (!err) return null;

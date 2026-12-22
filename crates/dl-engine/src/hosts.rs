@@ -14,6 +14,7 @@ const NEEDED: u32 = 2;
 #[derive(Debug, Default)]
 pub struct HostLimits {
     hosts: Mutex<HashMap<String, Learned>>,
+    starts: Mutex<HashMap<String, (usize, Instant)>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -24,6 +25,30 @@ struct Learned {
 }
 
 impl HostLimits {
+    // Only reuse recent, measured gains. Never start above twice the configured
+    // concurrency, even if a prior large download reached the engine ceiling.
+    pub(crate) fn warm_start(&self, host: &str, initial: usize) -> usize {
+        let starts = self.starts.lock().unwrap();
+        starts
+            .get(host)
+            .filter(|(_, at)| at.elapsed() < DECAY)
+            .map_or(initial, |(n, _)| (*n).clamp(initial, initial * 2))
+    }
+
+    pub(crate) fn remember_gain(&self, host: &str, workers: usize) {
+        if host.is_empty() {
+            return;
+        }
+        let mut starts = self.starts.lock().unwrap();
+        if starts.len() >= 256 {
+            starts.retain(|_, (_, at)| at.elapsed() < DECAY);
+            if starts.len() >= 256 && !starts.contains_key(host) {
+                return;
+            }
+        }
+        starts.insert(host.to_owned(), (workers, Instant::now()));
+    }
+
     /// 查询主机当前已生效的并发连接上限（若未达到学习阈值或已过期则返回 None）。
     pub fn cap(&self, host: &str) -> Option<usize> {
         if host.is_empty() {
@@ -47,6 +72,10 @@ impl HostLimits {
             return None;
         }
         let working = working.max(1);
+        self.starts
+            .lock()
+            .unwrap()
+            .remove(&host.to_ascii_lowercase());
         let mut hosts = self.hosts.lock().unwrap();
         let l = hosts.entry(host.to_ascii_lowercase()).or_insert(Learned {
             cap: working,
@@ -94,6 +123,19 @@ impl HostLimits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warm_start_is_bounded_expires_and_resets_on_refusal() {
+        let h = HostLimits::default();
+        h.remember_gain("a", 27);
+        assert_eq!(h.warm_start("a", 8), 16);
+        assert_eq!(h.warm_start("b", 8), 8);
+        h.refused("a", 8);
+        assert_eq!(h.warm_start("a", 8), 8);
+        h.remember_gain("a", 12);
+        h.starts.lock().unwrap().get_mut("a").unwrap().1 -= DECAY;
+        assert_eq!(h.warm_start("a", 8), 8);
+    }
 
     #[test]
     fn refusals_teach_the_most_that_worked() {

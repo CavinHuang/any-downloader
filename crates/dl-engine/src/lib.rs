@@ -6,6 +6,7 @@ pub mod driver;
 pub mod engine;
 pub mod hls;
 pub mod hosts;
+mod media_pool;
 pub mod postprocess;
 pub mod site_adapt;
 pub mod ytdlp_task;

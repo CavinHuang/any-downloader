@@ -11,6 +11,7 @@ use dl_error::{DownloadError, ErrorKind, Res};
 
 #[derive(Debug, Clone)]
 pub struct ProbeResult {
+    pub http2: bool,
     pub final_url: String,
     pub total_bytes: Option<u64>,
     /// true = 可分段多线程 + 可续传。
@@ -111,6 +112,7 @@ pub async fn probe(
         }
         let ttfb_ms = probe_t0.elapsed().as_millis().max(1) as u64;
 
+        let http2 = resp.version() == reqwest::Version::HTTP_2;
         let resp_headers = resp.headers().clone();
         let final_url_real = resp.url().to_string();
         if resp_headers.contains_key("cf-mitigated") {
@@ -235,6 +237,7 @@ pub async fn probe(
                 .map(|s| s.to_string());
             let validator = etag.clone().or_else(|| last_modified.clone());
             return Ok(ProbeResult {
+                http2,
                 final_url: final_url_real,
                 total_bytes: total_from_len_peek,
                 segmented: false,
@@ -317,6 +320,7 @@ pub async fn probe(
         );
 
         return Ok(ProbeResult {
+            http2,
             final_url: final_url_real,
             total_bytes,
             segmented,

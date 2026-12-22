@@ -4,13 +4,16 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, isActive, listenEngineEvents, type Completion, type EngineEvent,
   type ProgressSnapshot, type ProgressTargets, type SegInfo, type Task } from "./api";
-import { formatTaskError, t } from "./i18n";
+import { formatTaskError, t, transferStatus } from "./i18n";
 import { fmtBytes, fmtRemaining } from "./format";
 import { Icon } from "./components/Icon";
 import "./styles.css";
 import "./progress.css";
 
-type Live = Extract<EngineEvent, { type: "progress" }> & { at: number };
+type Live = Extract<EngineEvent, { type: "progress" }> & {
+  at: number;
+  activity: Map<number, { written: number; at: number }>;
+};
 const tabs = ["progressTab", "rateTab", "finishTab"] as const;
 const hide = () => getCurrentWindow().hide().catch(() => {});
 const speed = (n: number) => fmtBytes(n) + "/s";
@@ -64,7 +67,17 @@ function Download({ id, targets }: { id: string; targets: ProgressTargets }) {
   useEffect(() => {
     const off = listenEngineEvents(ev => {
       if (ev.task_id !== id) return;
-      if (ev.type === "progress") setLive({ ...ev, at: Date.now() });
+      if (ev.type === "progress") {
+        const at = Date.now();
+        setLive(prev => {
+          const activity: Live["activity"] = new Map();
+          for (const { start, written } of ev.segments ?? []) {
+            const last = prev?.activity.get(start);
+            activity.set(start, last?.written === written ? last : { written, at });
+          }
+          return { ...ev, at, activity };
+        });
+      }
       else {
         if (ev.status === "probing" || ev.status === "queued") setLive(undefined);
         void refresh();
@@ -108,7 +121,7 @@ function Download({ id, targets }: { id: string; targets: ProgressTargets }) {
   const segments = live?.segments || [];
   const resumable = hls || segments.length ? t("progressYes")
     : task.kind === "http" && live ? t("progressNo") : "—";
-  const state = status === "downloading" && bps > 0 ? t("progressReceiving") : t("status_" + status);
+  const state = status === "downloading" && bps > 0 ? t("progressReceiving") : transferStatus(task.status, count, bps);
   const time = total && !hls && bps > 0 && count < total ? fmtRemaining((total - count) / bps) : "—";
   const amount = (n: number) => hls ? n + " " + t("segsUnit") : fmtBytes(n);
   return <main className={"transfer-window task-" + status}>
@@ -166,19 +179,21 @@ function Download({ id, targets }: { id: string; targets: ProgressTargets }) {
         if (window.confirm(t("progressCancel"))) void run(() => api.cancelTask(id));
       }}>{t("cancel")}</button>}
     </div>
-    {tab === "progressTab" && details && segments.length > 0 && <SegmentTable task={task} segments={segments} />}
+    {tab === "progressTab" && details && live && segments.length > 0 && <SegmentTable task={task} segments={segments} activity={live.activity} />}
   </main>;
 }
 
-function SegmentTable({ task, segments }: { task: Task; segments: SegInfo[] }) {
+function SegmentTable({ task, segments, activity }: { task: Task; segments: SegInfo[]; activity: Live["activity"] }) {
   return <div className="segment-table">
     <table><thead><tr><th>#</th><th>{t("progressOffset")}</th><th>{t("completedSize")}</th><th>{t("colProgress")}</th><th>{t("statusField")}</th></tr></thead>
       <tbody>{segments.map((s,i) => {
         const size = s.end - s.start;
         const written = task.status === "done" ? size : s.written;
         const finished = written >= size;
+        const recent = Date.now() - (activity.get(s.start)?.at ?? 0) < 3500;
         const state = finished ? "status_done" : task.status === "downloading"
-          ? written ? "progressReceiving" : "progressWaiting" : "status_" + task.status;
+          ? !written ? "progressWaiting" : recent ? "progressReceiving" : "status_waiting_data"
+          : "status_" + task.status;
         return <tr key={s.start}>
           <td>{i+1}</td><td title={String(s.start)}>{fmtBytes(s.start)}</td><td>{fmtBytes(written)}</td>
           <td>{pct(written,size).toFixed(1)}%</td><td className={finished ? "finished" : ""}>{t(state)}</td>
