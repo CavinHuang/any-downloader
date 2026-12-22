@@ -36,6 +36,19 @@ const MAX_PLANNER_SEGMENTS: usize = 128;
 /// 每段连续无进展失败上限；收到有效字节即重置为 0。
 const MAX_ATTEMPTS: u32 = 8;
 const STALL_TIMEOUT: Duration = Duration::from_secs(15);
+const TAIL_STALL: Duration = Duration::from_secs(8);
+pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(12);
+
+// Time only the response headers. A healthy file transfer can last hours.
+pub(crate) async fn open_response(
+    req: reqwest::RequestBuilder,
+) -> Result<reqwest::Response, ErrorKind> {
+    tokio::time::timeout(PROBE_TIMEOUT, req.send())
+        .await
+        .map_err(|_| ErrorKind::NetworkConnectTimeout)?
+        .map_err(|e| map_reqwest_err(&e))
+}
+
 const BACKOFF_MAX: Duration = Duration::from_secs(20);
 /// 空闲窃取半段最小阈值（256 KiB，精细切分尾部剩余区间）。
 const STEAL_MIN_HALF: u64 = 256 * 1024;
@@ -386,6 +399,7 @@ impl SegmentPlanner {
                 .find(|(_, s)| {
                     s.start == a
                         && !s.handed_off
+                        && s.cursor.load(Ordering::Acquire) == s.start
                         && !s.receiving.load(Ordering::Acquire)
                         && s.assigned_at.elapsed() >= preempt_after
                         && s.stop_at.load(Ordering::Acquire) > a
@@ -779,6 +793,10 @@ async fn phase(ctx: Arc<Ctx>, mirrors_raw: &[String]) -> Result<(), DriveErr> {
     }
 
     let primary_probe = tokio::select! {
+        _ = tokio::time::sleep(PROBE_TIMEOUT) => {
+            tracing::warn!(task = %ctx.task_id, "download probe timed out");
+            Err(DownloadError::new(ErrorKind::NetworkConnectTimeout, "download probe timed out"))
+        },
         _ = ctx.cancel.cancelled() => return Err(DriveErr::Paused),
         result = async {
             let preferred = ctx.preferred();
@@ -949,17 +967,22 @@ async fn phase(ctx: Arc<Ctx>, mirrors_raw: &[String]) -> Result<(), DriveErr> {
             needs_overlap: false,
         }
     };
-    if segmented
-        && prep.resumed
-        && prep.needs_overlap
-        && !verify_resume_overlap(&ctx, &paths.part, &probe.final_url, &prep.segments).await
-    {
-        tracing::warn!(
-            task = %ctx.task_id,
-            "resume overlap bytes mismatch; restarting fresh"
-        );
-        cleanup_partial(&paths);
-        prep = prepare_segmented(&ctx, &probe, &paths)?;
+    if segmented && prep.resumed && prep.needs_overlap {
+        let matches = tokio::select! {
+            _ = ctx.cancel.cancelled() => return Err(DriveErr::Paused),
+            _ = tokio::time::sleep(PROBE_TIMEOUT) => {
+                return Err(DriveErr::Fatal(ErrorKind::NetworkConnectTimeout, "resume check timed out".into()));
+            }
+            result = verify_resume_overlap(&ctx, &paths.part, &probe.final_url, &prep.segments) => result,
+        };
+        if !matches {
+            tracing::warn!(
+                task = %ctx.task_id,
+                "resume overlap bytes mismatch; restarting fresh"
+            );
+            cleanup_partial(&paths);
+            prep = prepare_segmented(&ctx, &probe, &paths)?;
+        }
     }
 
     // 磁盘空间预检：续传时 `.dlpart` 已占空间不重复索取全量，仅校验首次新建/未分配任务所需空间
@@ -1462,7 +1485,10 @@ async fn download_segmented(
     sup_cancel.cancel();
 
     if let Some(kind) = shared.take_fatal() {
-        let _ = writer.finish().await;
+        if let Ok(segs) = writer.finish().await {
+            let saved = segs.iter().map(|seg| seg.written).sum();
+            let _ = ctx.engine.record_downloaded(&ctx.task_id, saved).await;
+        }
         return Ok(PhaseOutcome::Fatal(kind, "worker failure".into()));
     }
     if ctx.cancel.is_cancelled() {
@@ -1904,7 +1930,7 @@ async fn stream_range(
                 flush_batch(&mut batch_buf, &mut batch_start, &mut batch_opened, wtx).await?;
                 return Ok(StreamOutcome::Aborted);
             }
-            result = req.send() => result,
+            result = open_response(req) => result,
         };
         if preempted.load(Ordering::Acquire) {
             return Ok(StreamOutcome::Preempted);
@@ -1912,14 +1938,13 @@ async fn stream_range(
         let resp = match response {
             Ok(r) => r,
             Err(e) => {
-                if use_h2 && ctx.fallback(&mirror_url, &map_reqwest_err(&e)) {
+                if use_h2 && ctx.fallback(&mirror_url, &e) {
                     continue 'requests;
                 }
                 let other_recv = others_receiving();
                 if !receiving.load(Ordering::Acquire) && other_recv > 0 && mirrors.len() == 1 {
-                    let kind = map_reqwest_err(&e);
                     if matches!(
-                        kind,
+                        e,
                         ErrorKind::NetworkConnectionReset | ErrorKind::NetworkConnectTimeout
                     ) {
                         shared.refused.store(true, Ordering::Relaxed);
@@ -1953,7 +1978,14 @@ async fn stream_range(
                     record_mirror_failure(shared, midx);
                     midx = pick_mirror_excluding(shared, mirrors, Some(midx));
                 }
-                tracing::debug!(error = %e, attempt = attempts, "segment request failed, retrying");
+                if matches!(e, ErrorKind::NetworkConnectTimeout) && attempts >= 2 {
+                    return Err(e);
+                }
+                tracing::debug!(
+                    error = e.code(),
+                    attempt = attempts,
+                    "segment request failed, retrying"
+                );
                 if !sleep_or_cancel(&ctx.cancel, backoff(attempts)).await {
                     flush_batch(&mut batch_buf, &mut batch_start, &mut batch_opened, wtx).await?;
                     return Ok(StreamOutcome::Aborted);
@@ -2161,10 +2193,15 @@ async fn stream_range(
                 flushed_cursor.store(cursor, Ordering::Release);
                 return Ok(StreamOutcome::Done(effective_end));
             }
+            let idle = if effective_end.saturating_sub(cursor) <= 1024 * 1024 {
+                TAIL_STALL
+            } else {
+                STALL_TIMEOUT
+            };
             let wait_cap = if !batch_buf.is_empty() {
                 BATCH_FLUSH_EVERY
             } else {
-                STALL_TIMEOUT
+                idle
             };
             let chunk = tokio::select! {
                 _ = ctx.cancel.cancelled() => {
@@ -2180,9 +2217,15 @@ async fn stream_range(
                                     .await?;
                                 flushed_cursor.store(cursor, Ordering::Release);
                             }
-                            if last_byte_at.elapsed() < STALL_TIMEOUT {
+                            if last_byte_at.elapsed() < idle {
                                 continue;
                             }
+                        }
+                        if preempted.load(Ordering::Acquire) {
+                            return Ok(StreamOutcome::Preempted);
+                        }
+                        if attempts > 0 {
+                            return Err(ErrorKind::NetworkConnectTimeout);
                         }
                         None
                     }
@@ -2208,6 +2251,7 @@ async fn stream_range(
                 }
                 flush_batch(&mut batch_buf, &mut batch_start, &mut batch_opened, wtx).await?;
                 flushed_cursor.store(cursor, Ordering::Release);
+                receiving.store(false, Ordering::Release);
                 attempts += 1;
                 if mirrors.len() > 1 {
                     record_mirror_failure(shared, midx);
@@ -2437,13 +2481,16 @@ async fn stream_whole(
                 flush_batch(&mut batch_buf, &mut batch_start, &mut batch_opened, &wtx).await?;
                 return Ok(StreamOutcome::Done(cursor));
             }
-            result = req.send() => result,
+            result = open_response(req) => result,
         };
         let resp = match response {
             Ok(r) => r,
             Err(e) => {
-                ctx.fallback(target_url, &map_reqwest_err(&e));
+                ctx.fallback(target_url, &e);
                 attempts += 1;
+                if matches!(e, ErrorKind::NetworkConnectTimeout) && attempts >= 2 {
+                    return Err(e);
+                }
                 if !sleep_or_cancel(&ctx.cancel, backoff(attempts)).await {
                     flush_batch(&mut batch_buf, &mut batch_start, &mut batch_opened, &wtx).await?;
                     return Ok(StreamOutcome::Done(cursor));
@@ -2506,6 +2553,7 @@ async fn stream_whole(
                     return Ok(StreamOutcome::Done(cursor));
                 }
                 r = tokio::time::timeout(STALL_TIMEOUT, resp.chunk()) => match r {
+                    Err(_) if attempts > 0 => return Err(ErrorKind::NetworkConnectTimeout),
                     Err(_) => None,
                     Ok(Err(_)) => None,
                     Ok(Ok(None)) => {
@@ -2763,6 +2811,7 @@ async fn spot_check(ctx: &Ctx, part: &Path, final_url: &str, off: u64, len: u64)
             .header("Range", format!("bytes={off}-{}", off + len - 1)),
         &ctx.task_headers,
     )
+    .timeout(TAIL_STALL)
     .send()
     .await
     .map_err(|e| DownloadError::new(map_reqwest_err(&e), e.to_string()))?;

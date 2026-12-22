@@ -178,6 +178,17 @@ fn derive_iv_from_seq(seq: u64) -> [u8; 16] {
 // ---------------------------------------------------------------- IO 帮手
 
 pub(crate) async fn fetch_text(ctx: &Ctx, url: &str) -> Result<String, DriveErr> {
+    tokio::time::timeout(crate::driver::PROBE_TIMEOUT, fetch_playlist(ctx, url))
+        .await
+        .map_err(|_| {
+            DriveErr::Fatal(
+                ErrorKind::NetworkConnectTimeout,
+                "playlist probe timed out".into(),
+            )
+        })?
+}
+
+async fn fetch_playlist(ctx: &Ctx, url: &str) -> Result<String, DriveErr> {
     for attempt in 1..=FETCH_RETRIES {
         if ctx.cancel.is_cancelled() {
             return Err(DriveErr::Paused);
@@ -277,7 +288,7 @@ pub(crate) async fn fetch_segment_bytes(
         req = req.header("Range", format!("bytes={off}-{}", off + len - 1));
     }
     let req = with_task_headers(req, &ctx.task_headers);
-    let mut resp = req.send().await.map_err(|e| dl_net::map_reqwest_err(&e))?;
+    let mut resp = crate::driver::open_response(req).await?;
     let status = resp.status().as_u16();
     if matches!(status, 429 | 503) {
         return Err(ErrorKind::Http {
@@ -295,9 +306,9 @@ pub(crate) async fn fetch_segment_bytes(
     }
     let expected_cl = resp.content_length();
     let mut bytes = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
+    while let Some(chunk) = tokio::time::timeout(crate::driver::PROBE_TIMEOUT, resp.chunk())
         .await
+        .map_err(|_| ErrorKind::NetworkConnectTimeout)?
         .map_err(|e| dl_net::map_reqwest_err(&e))?
     {
         ctx.limiter.acquire(chunk.len() as u64).await;

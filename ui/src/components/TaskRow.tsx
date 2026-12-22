@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, isActive, Task } from "../api";
 import { fmtBytes, fmtSpeed } from "../App";
 import { ROW_H } from "../const";
-import { formatTaskError, t } from "../i18n";
+import { formatTaskError, t, transferStatus } from "../i18n";
 import { store } from "../store";
 import { showToast } from "../toast";
 import { categoryOf, sourceOf } from "../fileTypes";
@@ -110,7 +110,7 @@ export function TaskRow({
             <span className={`dot ${task.status}`} />
             {task.status === "queued" && queuePos != null
               ? t(queuePaused ? "queuedPausedPos" : "queuedPos").replace("{n}", String(queuePos))
-              : t(`status_${task.status}` as never)}
+              : transferStatus(task.status, downloaded ?? 0, bps)}
           </span>
           <span className="source" title={task.url}>{sourceOf(task.url)}</span>
           {task.status === "failed" && task.error ? (

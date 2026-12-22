@@ -1930,3 +1930,57 @@ async fn tail_disconnect_exhausts_stream_retries_then_resumes_only_missing_bytes
     assert_eq!(tail_requests.load(Ordering::Relaxed), 8);
     assert!(std::fs::read(out.path().join("file")).unwrap() == *data);
 }
+
+#[tokio::test]
+async fn silent_probe_and_stalled_tail_recover_without_manual_restart() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/file", listener.local_addr().unwrap());
+    let data = make_data(512 * 1024, 17);
+    let source = data.clone();
+    let server = tokio::spawn(async move {
+        let len = source.len();
+        let cutoff = len - 4096;
+        // Keep both sockets open without sending anything more. No EOF or TCP error.
+        let mut silent = Vec::new();
+        for (step, (start, end)) in [(0, 0), (0, 0), (0, len - 1), (cutoff, len - 1)]
+            .into_iter()
+            .enumerate()
+        {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut req = Vec::new();
+            while !req.ends_with(b"\r\n\r\n") {
+                req.push(stream.read_u8().await.unwrap());
+            }
+            assert!(String::from_utf8_lossy(&req)
+                .to_lowercase()
+                .contains(&format!("range: bytes={start}-{end}\r\n")));
+            if step == 0 {
+                silent.push(stream);
+                continue;
+            }
+            let headers = format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{len}\r\nContent-Length: {}\r\nETag: \"stable\"\r\nConnection: close\r\n\r\n",end-start+1);
+            stream.write_all(headers.as_bytes()).await.unwrap();
+            if step == 2 {
+                stream.write_all(&source[..cutoff]).await.unwrap();
+                silent.push(stream);
+            } else {
+                stream.write_all(&source[start..=end]).await.unwrap();
+            }
+        }
+    });
+    let db = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let engine = new_engine(&db).await;
+    let task = add_task(&engine, &url).await;
+    let mut opts = out_opts(&out, 1);
+    opts.spot_checks = 0;
+    opts.proxy = Some("direct".into());
+    let done = tokio::time::timeout(Duration::from_secs(29), engine.download(&task.id, opts))
+        .await
+        .unwrap()
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(done.status, TaskStatus::Done);
+    assert!(std::fs::read(out.path().join("file")).unwrap() == data);
+}

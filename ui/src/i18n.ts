@@ -175,6 +175,8 @@ const zh: Dict = {
   saved: "已保存",
   status_queued: "排队中",
   status_probing: "探测中",
+  status_reprobing: "重新探测中",
+  status_waiting_data: "等待数据",
   status_downloading: "下载中",
   status_paused: "已暂停",
   status_waiting_retry: "等待重试",
@@ -682,6 +684,8 @@ const en: Dict = {
   saved: "Saved",
   status_queued: "Queued",
   status_probing: "Probing",
+  status_reprobing: "Rechecking source",
+  status_waiting_data: "Waiting for data",
   status_downloading: "Downloading",
   status_paused: "Paused",
   status_waiting_retry: "Waiting retry",
@@ -1019,6 +1023,12 @@ const lang = navigator.language.toLowerCase().startsWith("zh") ? zh : en;
 document.documentElement.lang = lang === zh ? "zh-CN" : "en";
 
 export const t = (key: string): string => lang[key] ?? zh[key] ?? key;
+
+export function transferStatus(status: string, downloaded: number, bps: number) {
+  if (status === "probing" && downloaded > 0) return t("status_reprobing");
+  if (status === "downloading" && bps === 0) return t("status_waiting_data");
+  return t("status_" + status);
+}
 
 export function errorCodeOf(err: unknown): string | null {
   if (!err) return null;
