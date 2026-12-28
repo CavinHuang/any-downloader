@@ -142,8 +142,103 @@ fn hide_window(cmd: &mut Command) {
     let _ = cmd;
 }
 
-/// 快速可用性探测：`yt-dlp --version` 成功退出即视为可用（支持附带 extra PATH）。
-/// 挂 10s 超时——配置成 GUI 程序/坏路径导致 spawn 挂死时任务不能永远停在 Probing。
+/// 快速可用性探测（支持附带 extra PATH）。
+/// Windows 上仅检查可执行文件存在与 PE/脚本头，避免每次识别/下载前额外拉起一次
+/// PyInstaller `yt-dlp.exe --version` 子进程；其他平台执行 `--version` 并挂 10s 超时。
+#[cfg(windows)]
+pub async fn available_in_path(exe: &str, path_prepend: &[PathBuf]) -> bool {
+    let exe = exe.trim().to_string();
+    if exe.is_empty() {
+        return false;
+    }
+    let path_prepend = path_prepend.to_vec();
+    tokio::task::spawn_blocking(move || windows_exe_available(&exe, &path_prepend))
+        .await
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn windows_exe_available(exe: &str, path_prepend: &[PathBuf]) -> bool {
+    let path = Path::new(exe);
+    let mut comps = path.components();
+    let is_bare_name = matches!(
+        (comps.next(), comps.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    );
+    if is_bare_name {
+        let current = std::env::var_os("PATH").unwrap_or_default();
+        return path_prepend
+            .iter()
+            .cloned()
+            .chain(std::env::split_paths(&current))
+            .any(|dir| windows_candidate_executable(&dir.join(path)));
+    }
+    windows_candidate_executable(path)
+}
+
+#[cfg(windows)]
+fn windows_candidate_executable(path: &Path) -> bool {
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        return match ext.to_ascii_lowercase().as_str() {
+            "exe" => is_pe_executable(path),
+            "cmd" | "bat" | "com" => is_non_empty_file(path),
+            _ => false,
+        };
+    }
+    for ext in ["exe", "cmd", "bat", "com"] {
+        let candidate = path.with_extension(ext);
+        let ok = if ext == "exe" {
+            is_pe_executable(&candidate)
+        } else {
+            is_non_empty_file(&candidate)
+        };
+        if ok {
+            return true;
+        }
+    }
+    is_pe_executable(path)
+}
+
+#[cfg(windows)]
+fn is_non_empty_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
+#[cfg(windows)]
+fn is_pe_executable(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() < 64 {
+        return false;
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut dos = [0u8; 64];
+    if file.read_exact(&mut dos).is_err() || &dos[0..2] != b"MZ" {
+        return false;
+    }
+    let pe_offset = u32::from_le_bytes([dos[0x3c], dos[0x3d], dos[0x3e], dos[0x3f]]) as u64;
+    if pe_offset < 4 || pe_offset.saturating_add(24) > meta.len() {
+        return false;
+    }
+    if file.seek(SeekFrom::Start(pe_offset)).is_err() {
+        return false;
+    }
+    let mut pe_coff = [0u8; 24];
+    if file.read_exact(&mut pe_coff).is_err() || &pe_coff[0..4] != b"PE\0\0" {
+        return false;
+    }
+    // COFF FileHeader.Characteristics (offset 18..20 after PE\0\0):
+    // require IMAGE_FILE_EXECUTABLE_IMAGE (0x0002) and reject IMAGE_FILE_DLL (0x2000).
+    let characteristics = u16::from_le_bytes([pe_coff[22], pe_coff[23]]);
+    (characteristics & 0x0002) != 0 && (characteristics & 0x2000) == 0
+}
+
+#[cfg(not(windows))]
 pub async fn available_in_path(exe: &str, path_prepend: &[PathBuf]) -> bool {
     let mut cmd = Command::new(exe);
     hide_window(&mut cmd);
@@ -949,6 +1044,38 @@ mod tests {
     #[tokio::test]
     async fn available_rejects_missing_exe() {
         assert!(!available("adl-definitely-missing-ytdlp-xyz").await);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn available_windows_checks_files_without_spawning() {
+        let dir = tempfile::tempdir().unwrap();
+        let current = std::env::current_exe().unwrap();
+        assert!(available(current.to_str().unwrap()).await);
+
+        let copied_exe = dir.path().join("yt-dlp.exe");
+        std::fs::copy(&current, &copied_exe).unwrap();
+        assert!(available_in_path("yt-dlp", &[dir.path().to_path_buf()]).await);
+
+        let valid_cmd = dir.path().join("fake-ytdlp.cmd");
+        std::fs::write(&valid_cmd, "@echo off\r\nexit /b 0\r\n").unwrap();
+        assert!(available(valid_cmd.to_str().unwrap()).await);
+        assert!(available_in_path("fake-ytdlp", &[dir.path().to_path_buf()]).await);
+
+        let empty_cmd = dir.path().join("empty.cmd");
+        std::fs::write(&empty_cmd, b"").unwrap();
+        assert!(!available(empty_cmd.to_str().unwrap()).await);
+
+        let bad_exe = dir.path().join("corrupt.exe");
+        std::fs::write(&bad_exe, b"not-a-pe-executable").unwrap();
+        assert!(!available(bad_exe.to_str().unwrap()).await);
+
+        let text_file = dir.path().join("notes.txt");
+        std::fs::write(&text_file, b"hello").unwrap();
+        assert!(!available(text_file.to_str().unwrap()).await);
+
+        assert!(!available(dir.path().to_str().unwrap()).await);
+        assert!(!available("   ").await);
     }
 
     #[test]

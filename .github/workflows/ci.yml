@@ -35,6 +35,8 @@ jobs:
           node scripts/test_sniff_alignment.js
           node scripts/test_adapters.js
           node scripts/test_video_resolver.js
+          node scripts/test_browser_confirmation.cjs
+          node scripts/test_extension_transport.cjs
           npm --prefix ui run test:store
       - name: Format
         run: cargo fmt --all -- --check

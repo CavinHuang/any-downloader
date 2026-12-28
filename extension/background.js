@@ -7,8 +7,8 @@
 //           （跨 SW 回收存活、不跨浏览器重启）；SW 唤醒时恢复合并
 //   接管：downloads.onCreated → pause → 推送（复用嗅探头）→ onChanged 复核后
 //         cancel+erase / 失败 resume 放行
-//   NM：SW 持有长连接 port（避免 sendNativeMessage 每条消息 spawn 进程），
-//       断链自动重连，挂起请求超时兜底
+//   双通道：优先本地 127.0.0.1 HTTP 桥（零子进程）；Windows 下不回退 NM
+//           以避免浏览器经 cmd.exe 拉起宿主时闪窗，非 Windows 保留 NM 长连接兜底
 //
 // 站点适配层（docs/MEDIA-ADAPTERS.md）：hooks/main-world-hook.js 在 MAIN world
 //   捕获平台 API 响应 → bridge.js 转发到这里（环形缓冲）→ adapters/* 提取直链
@@ -117,9 +117,9 @@ async function loadCfg() {
     }
   } catch (_) {}
 }
-loadCfg();
+let cfgReady = loadCfg();
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local" && changes.sniffCfg) loadCfg();
+  if (area === "local" && changes.sniffCfg) cfgReady = loadCfg();
 });
 function groupOf(type) {
   if (type === "hls" || type === "dash" || type === "segment") return "video";
@@ -209,6 +209,7 @@ function bridgeHeaders() {
 }
 
 async function httpBridgeCall(method, params, timeoutMs = 8000) {
+  await cfgReady;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -235,28 +236,43 @@ async function httpBridgeCall(method, params, timeoutMs = 8000) {
   }
 }
 
-/** 双通道 RPC：优先 NM 长连接，失败/冷却期无缝切本地 127.0.0.1:14371 HTTP 桥。 */
+function isWindowsHost() {
+  try {
+    const plat = (self.navigator && self.navigator.userAgentData && self.navigator.userAgentData.platform) || "";
+    if (/windows/i.test(plat)) return true;
+    const ua = (self.navigator && self.navigator.userAgent) || "";
+    return /Windows/i.test(ua);
+  } catch (_) {
+    return false;
+  }
+}
+
+/** 双通道 RPC：优先本地 127.0.0.1:14371 HTTP 桥；非 Windows 失败/超时再回退 NM 长连接。 */
 async function nmCall(method, params, timeoutMs = 8000) {
+  const httpResp = await httpBridgeCall(method, params, timeoutMs);
+  if (httpResp && httpResp.ok) {
+    return { ...httpResp, transport: "http" };
+  }
+  const errCode = httpResp && (typeof httpResp.error === "string" ? httpResp.error : httpResp.error && httpResp.error.code);
+  if (httpResp && !httpResp.ok && errCode !== "app_not_running" && errCode !== "timeout") {
+    return httpResp;
+  }
+  if (isWindowsHost()) {
+    return httpResp;
+  }
   const nmResp = await nmDirectCall(method, params, timeoutMs);
   if (nmResp && nmResp.ok) {
     nmCooldownUntil = 0;
     lastTransport = "nm";
     return { ...nmResp, transport: "nm" };
   }
-  const errCode = nmResp && (typeof nmResp.error === "string" ? nmResp.error : nmResp.error && nmResp.error.code);
-  if (nmResp && !nmResp.ok && errCode !== "app_not_running" && errCode !== "timeout") {
-    return nmResp;
-  }
-  const httpResp = await httpBridgeCall(method, params, timeoutMs);
-  if (httpResp && httpResp.ok) {
-    return { ...httpResp, transport: "http" };
-  }
-  return httpResp && httpResp.error !== "app_not_running" ? httpResp : nmResp;
+  return nmResp && nmResp.error !== "app_not_running" ? nmResp : httpResp;
 }
 
 async function reportSniffToDesktop(rec) {
   try {
     if (!rec || !rec.url || rec.type === "segment") return;
+    await cfgReady;
     if (rec.type === "image" && !groupAllowed("image")) return;
     const payload = {
       url: rec.url,
