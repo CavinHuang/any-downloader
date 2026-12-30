@@ -176,7 +176,9 @@ impl Palette {
 
 struct MainView {
     tasks: Vec<demo::DemoTask>,
+    active_count: usize,
     matched: Vec<usize>,
+    scroll: UniformListScrollHandle,
     input: Entity<InputState>,
     query: String,
     dark: bool,
@@ -195,10 +197,13 @@ impl MainView {
             }
         });
         let tasks = demo::fixtures(cfg.count, cfg.active, cfg.seed);
+        let active_count = tasks.iter().filter(|t| t.active).count();
         let matched = (0..tasks.len()).collect();
         Self {
             tasks,
+            active_count,
             matched,
+            scroll: UniformListScrollHandle::new(),
             input,
             query: String::new(),
             dark: cfg.dark,
@@ -219,6 +224,9 @@ impl MainView {
                     .filter(|(_, t)| t.name.to_lowercase().contains(&needle))
                     .map(|(i, _)| i),
             );
+        }
+        if !self.matched.is_empty() {
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
     }
 }
@@ -272,6 +280,7 @@ fn render_row(task: &demo::DemoTask, p: &Palette) -> Div {
                         .w(px(42.0))
                         .text_xs()
                         .text_color(rgb(p.muted))
+                        .text_right()
                         .child(format!("{pct}%")),
                 ),
         )
@@ -294,7 +303,7 @@ impl Render for MainView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(self.dark);
         let total = self.tasks.len();
-        let active_count = self.tasks.iter().filter(|t| t.active).count();
+        let active_count = self.active_count;
         let matched_len = self.matched.len();
         let rows = if matched_len == 0 {
             div()
@@ -307,25 +316,34 @@ impl Render for MainView {
                 .child("未找到匹配的下载任务")
                 .into_any_element()
         } else {
-            gpui_kit::uniform_list(
-                "tasks",
-                matched_len,
-                cx.processor(|this, range: std::ops::Range<usize>, _, _| {
-                    let p = Palette::of(this.dark);
-                    range
-                        .filter_map(|ix| {
-                            this.matched
-                                .get(ix)
-                                .and_then(|&task_ix| this.tasks.get(task_ix))
-                        })
-                        .map(|task| render_row(task, &p))
-                        .collect::<Vec<_>>()
-                }),
-            )
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .into_any_element()
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(
+                    gpui_kit::uniform_list(
+                        "tasks",
+                        matched_len,
+                        cx.processor(|this, range: std::ops::Range<usize>, _, _| {
+                            let p = Palette::of(this.dark);
+                            range
+                                .filter_map(|ix| {
+                                    this.matched
+                                        .get(ix)
+                                        .and_then(|&task_ix| this.tasks.get(task_ix))
+                                })
+                                .map(|task| render_row(task, &p))
+                                .collect::<Vec<_>>()
+                        }),
+                    )
+                    .track_scroll(&self.scroll)
+                    .size_full(),
+                )
+                .child(gpui_kit::component::scroll::Scrollbar::vertical(
+                    &self.scroll,
+                ))
+                .into_any_element()
         };
         div()
             .size_full()
