@@ -162,13 +162,13 @@ mod tests {
         for task in &tasks[..35] {
             assert!(task.active);
             assert!(task.percent < 100);
-            assert!(task.name.chars().any(|c| !c.is_ascii()));
+            assert!(!task.name.is_ascii());
         }
 
         for task in &tasks[35..] {
             assert!(!task.active);
             assert_eq!(task.percent, 100);
-            assert!(task.name.chars().any(|c| !c.is_ascii()));
+            assert!(!task.name.is_ascii());
         }
 
         let unique_names: HashSet<&str> = tasks.iter().map(|t| t.name.as_str()).collect();
