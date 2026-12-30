@@ -19,7 +19,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_COUNT: usize = 10_000;
-const MAX_VISIBLE: usize = 6;
 
 #[derive(Clone, Copy)]
 struct Config {
@@ -148,6 +147,7 @@ impl Palette {
 
 struct MainView {
     tasks: Vec<demo::DemoTask>,
+    matched: Vec<usize>,
     input: Entity<InputState>,
     query: String,
     dark: bool,
@@ -159,15 +159,38 @@ impl MainView {
         let input =
             cx.new(|cx| InputState::new(window, cx).placeholder("输入文件名筛选（支持中文）..."));
         let _input_sub = cx.observe(&input, |this, input, cx| {
-            this.query = input.read(cx).value().to_string();
-            cx.notify();
+            let next = input.read(cx).value().to_string();
+            if this.query != next {
+                this.query = next;
+                this.update_matched();
+                cx.notify();
+            }
         });
+        let tasks = demo::fixtures(cfg.count, cfg.active, cfg.seed);
+        let matched = (0..tasks.len()).collect();
         Self {
-            tasks: demo::fixtures(cfg.count, cfg.active, cfg.seed),
+            tasks,
+            matched,
             input,
             query: String::new(),
             dark: cfg.dark,
             _input_sub,
+        }
+    }
+
+    fn update_matched(&mut self) {
+        let needle = self.query.trim().to_lowercase();
+        self.matched.clear();
+        if needle.is_empty() {
+            self.matched.extend(0..self.tasks.len());
+        } else {
+            self.matched.extend(
+                self.tasks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.name.to_lowercase().contains(&needle))
+                    .map(|(i, _)| i),
+            );
         }
     }
 }
@@ -242,30 +265,40 @@ fn render_row(task: &demo::DemoTask, p: &Palette) -> Div {
 impl Render for MainView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::of(self.dark);
-        let needle = self.query.trim().to_lowercase();
         let total = self.tasks.len();
         let active_count = self.tasks.iter().filter(|t| t.active).count();
-        let matched: Vec<&demo::DemoTask> = self
-            .tasks
-            .iter()
-            .filter(|t| needle.is_empty() || t.name.to_lowercase().contains(&needle))
-            .collect();
-        let shown = matched.len().min(MAX_VISIBLE);
-        let mut rows = div().flex().flex_col();
-        if matched.is_empty() {
-            rows = rows.child(
-                div()
-                    .px_4()
-                    .py_6()
-                    .text_sm()
-                    .text_color(rgb(p.muted))
-                    .child("未找到匹配的下载任务"),
-            );
+        let matched_len = self.matched.len();
+        let rows = if matched_len == 0 {
+            div()
+                .flex_1()
+                .min_h_0()
+                .px_4()
+                .py_6()
+                .text_sm()
+                .text_color(rgb(p.muted))
+                .child("未找到匹配的下载任务")
+                .into_any_element()
         } else {
-            for task in matched.iter().take(MAX_VISIBLE) {
-                rows = rows.child(render_row(task, &p));
-            }
-        }
+            gpui_kit::uniform_list(
+                "tasks",
+                matched_len,
+                cx.processor(|this, range: std::ops::Range<usize>, _, _| {
+                    let p = Palette::of(this.dark);
+                    range
+                        .filter_map(|ix| {
+                            this.matched
+                                .get(ix)
+                                .and_then(|&task_ix| this.tasks.get(task_ix))
+                        })
+                        .map(|task| render_row(task, &p))
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .into_any_element()
+        };
         div()
             .size_full()
             .flex()
@@ -350,6 +383,7 @@ impl Render for MainView {
             .child(
                 div()
                     .flex_1()
+                    .min_h_0()
                     .w_full()
                     .p_5()
                     .flex()
@@ -368,10 +402,12 @@ impl Render for MainView {
                             .items_center()
                             .gap_4()
                             .child(div().flex_1().min_w_0().child(Input::new(&self.input)))
-                            .child(div().text_xs().text_color(rgb(p.muted)).child(format!(
-                                "展示前 {shown} 行 / 匹配 {} 项 / 共 {total} 项",
-                                matched.len()
-                            ))),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(p.muted))
+                                    .child(format!("匹配 {matched_len} 项 / 共 {total} 项")),
+                            ),
                     )
                     .child(
                         div()
@@ -380,6 +416,8 @@ impl Render for MainView {
                             .bg(rgb(p.card))
                             .border_1()
                             .border_color(rgb(p.border))
+                            .flex_1()
+                            .min_h_0()
                             .overflow_hidden()
                             .flex()
                             .flex_col()
@@ -400,12 +438,6 @@ impl Render for MainView {
                                     .child(div().w(px(76.0)).flex().justify_center().child("状态")),
                             )
                             .child(rows),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(p.muted))
-                            .child("D01 内存隔离原型 · 仅展示前 6 行筛选结果，不接入真实下载任务"),
                     ),
             )
     }
