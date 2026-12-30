@@ -280,7 +280,9 @@ name = "anything-native-preview"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "raw-window-handle",
  "rfd",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]

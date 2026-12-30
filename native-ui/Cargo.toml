@@ -12,3 +12,5 @@ gpui-kit = "=1.2.0"
 
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "=0.16.0", default-features = false }
+raw-window-handle = "=0.6.2"
+windows-sys = { version = "=0.60.2", features = ["Win32_Graphics_Dwm", "Win32_Foundation"] }

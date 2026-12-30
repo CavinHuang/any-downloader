@@ -21,6 +21,35 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const MAX_COUNT: usize = 10_000;
 const MAX_VISIBLE: usize = 6;
 
+#[cfg(target_os = "windows")]
+fn sync_titlebar_theme(window: &Window, dark: bool) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = win32.hwnd.get() as HWND;
+    let use_dark: i32 = i32::from(dark);
+    // SAFETY: `hwnd` is a live Win32 window handle from `window`, and `use_dark` is a valid
+    // `BOOL`-sized `i32` whose pointer and byte length remain valid for the DWM call.
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&use_dark as *const i32).cast::<std::ffi::c_void>(),
+            std::mem::size_of::<i32>() as u32,
+        )
+    };
+}
+
+#[cfg(not(target_os = "windows"))]
+fn sync_titlebar_theme(_window: &Window, _dark: bool) {}
+
 #[derive(Clone, Copy)]
 struct Config {
     count: usize,
@@ -116,7 +145,7 @@ impl Palette {
                 header: 0x162032,
                 border: 0x334155,
                 fg: 0xF1F5F9,
-                muted: 0x94A3B8,
+                muted: 0xCBD5E1,
                 track: 0x334155,
                 active_bar: 0x3B82F6,
                 done_bar: 0x22C55E,
@@ -156,8 +185,7 @@ struct MainView {
 
 impl MainView {
     fn new(cfg: Config, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("输入文件名筛选（支持中文）..."));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("筛选文件名..."));
         let _input_sub = cx.observe(&input, |this, input, cx| {
             this.query = input.read(cx).value().to_string();
             cx.notify();
@@ -337,6 +365,7 @@ impl Render for MainView {
                                             ThemeMode::Light
                                         };
                                         Theme::change(mode, Some(window), cx);
+                                        sync_titlebar_theme(window, this.dark);
                                         cx.notify();
                                     }))
                                     .child(if self.dark {
@@ -479,6 +508,7 @@ fn main() {
                             ThemeMode::Light
                         };
                         Theme::change(mode, Some(window), cx);
+                        sync_titlebar_theme(window, cfg.dark);
                         cx.new(|cx| MainView::new(cfg, window, cx))
                     });
                 let opened_in_task = Arc::clone(&opened_in_app);
