@@ -10,7 +10,7 @@
 |D03|Windows 独立预览接入 dl-engine|本地 HTTP 闭环通过，积压与异常退出待补测|U03 七张截图初检通过|
 |D04–05|全功能接入已交付（高级操作/嗅探/HLS/确认流）|C04–05 本地集成 28 项通过，异常强杀与媒体合并全集待补测|U04–05 静态复核无硬性阻断，动态/IME/多 DPI 待补|
 |D06–07|设置持久化/诊断/扩展 HTTP 桥接与桌面集成已交付|本地协议/隔离/注册表未污染已核，跨平台与无闪窗待补|U06 静态复核无硬性阻断，U07 托盘与重连待实测|
-|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（彻底迁移至 `gpui-kit = "=1.2.0"` 并启用 `set_locale("zh-CN")`、补齐远程/二维码、站点解析/镜像测速、任务栏进度、后台通知、文件定位、多窗口 `Esc` 隔离、扩展包/教程卡片、全中文首屏可见分页、像素级 UI 收尾、Linux CI 守卫与隔离版 Windows NSIS 预览安装器）|C08–09 Windows 本地全检通过（`native-ui` 51 / 工作区 201）；跨平台 CI 与正式签名待执行|U08–09 本轮最终收尾独立复核 **9/9 通过**（0 阻断，全套 **25** 张截图归档）；多 DPI/真实 IME 候选窗/macOS/Linux 待测|
+|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（彻底迁移至 `gpui-kit = "=1.2.0"` 并启用 `set_locale("zh-CN")`、Toast 位于状态栏上方、补齐跨平台选择器/自启动/通知与 Linux D-Bus 定位、打通签名更新清单与带进度暂存验签、全量业务能力与隔离版 Windows NSIS 预览安装器）|C08–09 全仓本地回归通过（`native-ui` 53 / 工作区 201 / 扩展 transport+UI / 前端 11）；跨平台 CI 与正式签名待执行|U08–09 本轮独立复核 **7/7 通过**（0 阻断，含 `26-toast-above-statusbar.png` 实证，全套 **26** 张截图归档）；多 DPI/真实 IME 候选窗/macOS/Linux 待测|
 
 ## C00 · Codex 独立复核
 
@@ -338,3 +338,26 @@ Antigravity 两条开发线并行交付，Codex 复审后集成。Windows 标题
   - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
   - `.smoke/Anything-GPUI-full-windows-x64.zip`（`16,778,812` bytes）：SHA256 `38DADEFB36AEF346595B81A911787DA846C83626986B30854FB880DB06CB2DA3`
   - `.smoke/Anything-GPUI-full-screenshots.zip`（25 张 PNG，`1,903,748` bytes）：SHA256 `C6A35B60D3077739301E6355EEC99F1270A39E73E5F25430ED7CA059C98C6B75`
+
+## 2026-12-31 · 跨平台原生桌面能力、签名更新暂存验签、Toast 锚点修正与全仓回归
+
+在 `feature/gpui-0.9` 上补齐跨平台原生文件选择器/自启动/通知与 Linux D-Bus 文件定位，打通 `updater.rs` 官方签名清单检查与带进度暂存验签下载，修正 Toast 位置与底边距（悬浮于状态栏上方 `12px`），并跑通全仓既有回归（`crates/dl-*`、`src-tauri/*`、`native-ui/Cargo.toml`、`native-ui/Cargo.lock`、`main` 均未改动，未推送）。
+
+- **跨平台原生桌面能力（零新增依赖）**：
+  - `native-ui/src/desktop.rs`、`flows.rs`、`prefs.rs`、`popups.rs`：新增跨平台 `prompt_folder` / `prompt_exe` / `prompt_json_open` / `prompt_json_save`（Windows 保持 `rfd`，非 Windows 走 GPUI `prompt_for_paths` / `prompt_for_new_path`），移除全部 `cfg!(target_os = "windows")` 选择器按钮限制；拆分 `TRAY_SUPPORTED` / `AUTOSTART_SUPPORTED`，实现 macOS LaunchAgent plist（XML 转义）与 Linux XDG `.desktop`（`Exec` 转义）隔离自启并新增单测 `cross_platform_autostart_files_escape_and_roundtrip`；补充 macOS `osascript`（`on run argv` 防注入）/ Linux `notify-send` 原生通知及 Linux `dbus-send` `FileManager1.ShowItems` 文件定位（失败回退 `open::that`）。
+- **签名更新暂存验签与 Toast 修正**：
+  - `native-ui/src/updater.rs`、`prefs.rs`：移除全部 6 处 `allow(dead_code)`，新增 `current_platform_key`、`is_newer_version`（含 SemVer 单测 `semver_comparison_handles_stable_and_preview_versions`）、`check_update`（优先按代理请求 `latest.json` 并校验下载 URL 白名单，缺省回退 GitHub Release API）及 `download_and_verify_staging_with_progress`；关于页按需显示下载进度条、`下载并验签 vX.Y.Z` 与 `定位已验签安装包`（绝不静默覆盖安装，默认空闲态保持清爽）。
+  - `native-ui/src/shell.rs`：应用内 Toast 固定至 `Anchor::BottomRight`；独立审查发现默认底边距压住 `30px` 高状态栏后，新增 `sync_notification_settings`（`margins.bottom = px(42.0)`、`margins.right = px(14.0)`），确保 Toast 悬浮于状态栏上方 `12px`。
+- **全仓验证与独立 UI 复核**：
+  - `native-ui`：`cargo +1.100.1 fmt --check`、`rustfmt +1.100.1 --edition 2024 --check src/shell.rs`、`clippy --release --locked --all-targets -- -D warnings` 全部零警告通过；`test --release --locked` **53 passed, 0 failed, 0 ignored**（含 `shell.rs` 修订后复跑通过）；`build --release --locked` 通过；静态残留扫描 **0** 匹配。
+  - 全仓既有回归：`cargo test --workspace --locked` **201 passed, 0 failed, 3 ignored**；`node scripts/test_extension_transport.cjs` **PASS**；`node scripts/test_extension_ui.cjs`（Volta Playwright）**PASS**；`npm --prefix ui run test:store` **11 passed, 0 failed**。
+  - 三套 Windows QA 脚本（`capture.py`、`qa_popups.py`、`qa_dynamic.py`）全部退出码 `0`：共 **26** 张新鲜 PNG，`demo.bin` / `popup-demo.bin` 逐字节一致，`AlertDialog` `Esc` 关闭（`diff=0.754`），`ctrl_n=0.053`，中文 `WM_CHAR` `"镜像"` 过滤（`zh=0.043`），SQLite `integrity_check == ok`，无 `AnythingGPUIpreview` 注册表残留，日志干净。
+  - 独立只读审查员 `d4ee8518-255d-4f19-b4fa-00341ef668fa`（未读取源码）：首轮发现右下角 Toast 默认底边距压住状态栏；修复边距并补抓点击扩展页 `复制令牌` 的实证图 `26-toast-above-statusbar.png` 后，最终签收 **`PASS（7/7 通过，阻断项：0）`**（`26` 确认 Toast 完整悬浮在状态栏上方、无压线无遮挡；`05`/`07`/`08`/`09`/`16` 零回归）。
+  - 诚实记录非阻塞轻微观察：`16` 窄框长路径水平裁切（可补悬浮 Tooltip）、设置页与弹窗页 `浏览...` 按钮图标风格统一、`08` 桌面集成开关流式列宽、`26` Toast 与底栏文案轻微重复。
+- **更新后产物与校验和**（安装器仅编译校验，未执行）：
+  - `E:\cargo-target\release\anything-native-preview.exe`（`46,329,856` bytes）：SHA256 `138D2887BDBE3488C6AC6E5A3730D55F6C85F03EAB56FBDCF25CE9DB164D2A10`
+  - `.smoke/dist/Anything-GPUI-v0.9.0-preview.1-windows-x64.zip`（`17,029,561` bytes）：SHA256 `273EC0DAA0298683BEE82952FDEBF25B227308F05B4FD11181707E041C34C653`
+  - `.smoke/dist/Anything-GPUI-v0.9.0-preview.1-windows-x64-setup.exe`（`11,168,573` bytes，NSIS LZMA 23.9%）：SHA256 `051CD2EF2E6F0A871E653E6ABE27EF1638C8AF0E36F934CCFB8E1BF716B46EA7`
+  - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
+  - `.smoke/Anything-GPUI-full-windows-x64.zip`（`17,029,561` bytes）：SHA256 `273EC0DAA0298683BEE82952FDEBF25B227308F05B4FD11181707E041C34C653`
+  - `.smoke/Anything-GPUI-full-screenshots.zip`（26 张 PNG，`2,000,131` bytes）：SHA256 `EA2FC3CFAFB860CB0BDF0D77973EA2DBCA64B424C44B377DF44B19D448C04DE4`

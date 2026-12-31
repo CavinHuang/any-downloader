@@ -666,22 +666,20 @@ impl MainView {
                     .w_full()
                     .min_w_0()
                     .child(div().flex_1().min_w_0().child(path_input(&self.dir)))
-                    .children((real && cfg!(target_os = "windows")).then(|| {
+                    .children(real.then(|| {
                         btn("cr-dir-pick", "浏览...", false, cx, |s, _w, cx| {
                             let initial = s.dir.read(cx).value().to_string();
-                            s.job(move |_engine, ui| async move {
-                                let picked = tokio::task::spawn_blocking(move || {
-                                    desktop::pick_folder_blocking(&initial)
+                            let task = desktop::prompt_folder(initial, cx);
+                            let ui = s.ui.clone();
+                            cx.background_executor()
+                                .spawn(async move {
+                                    if let Some(dir) = task.await {
+                                        ui.post(move |s, w, cx| {
+                                            s.dir.update(cx, |i, cx| i.set_value(dir, w, cx));
+                                        });
+                                    }
                                 })
-                                .await
-                                .ok()
-                                .flatten();
-                                if let Some(dir) = picked {
-                                    ui.post(move |s, w, cx| {
-                                        s.dir.update(cx, |i, cx| i.set_value(dir, w, cx));
-                                    });
-                                }
-                            });
+                                .detach();
                         })
                     })),
             );

@@ -45,6 +45,11 @@ pub(super) struct State {
     status: String,
     checking: bool,
     latest: String,
+    update_entry: Option<updater::ManifestEntry>,
+    update_busy: bool,
+    update_progress: Option<(u64, Option<u64>)>,
+    update_staged: Option<PathBuf>,
+    update_err: Option<String>,
 }
 
 impl State {
@@ -101,6 +106,11 @@ impl State {
             status: String::new(),
             checking: false,
             latest: "尚未检查".into(),
+            update_entry: None,
+            update_busy: false,
+            update_progress: None,
+            update_staged: None,
+            update_err: None,
         }
     }
 
@@ -487,22 +497,101 @@ impl MainView {
     }
 
     fn check_release(&mut self) {
-        if self.prefs.checking {
+        if self.prefs.checking || self.prefs.update_busy {
             return;
         }
         self.prefs.checking = true;
-        self.prefs.latest = "正在检查最新稳定版本...".into();
+        self.prefs.latest = "正在检查官方签名清单...".into();
+        self.prefs.update_entry = None;
+        self.prefs.update_staged = None;
+        self.prefs.update_err = None;
+        self.prefs.update_progress = None;
         let queued = self.job(move |engine, ui| async move {
             let proxy = engine.effective_proxy().await.ok().flatten();
-            let msg = updater::check_latest_release(proxy.as_deref()).await;
+            let result = updater::check_update(proxy.as_deref()).await;
             ui.post(move |s, _w, _cx| {
                 s.prefs.checking = false;
-                s.prefs.latest = msg;
+                match result {
+                    updater::UpdateCheck::Available(entry) => {
+                        s.prefs.latest = format!("发现新版本 v{}（可下载并验签）", entry.version);
+                        s.prefs.update_entry = Some(entry);
+                    }
+                    updater::UpdateCheck::UpToDate { latest } => {
+                        s.prefs.latest = format!("已是最新版本（v{latest}）");
+                    }
+                    updater::UpdateCheck::PreviewAhead { stable } => {
+                        s.prefs.latest = format!(
+                            "当前预览 v{} 高于最新正式版 v{stable}",
+                            env!("CARGO_PKG_VERSION")
+                        );
+                    }
+                    updater::UpdateCheck::Error(err) => {
+                        s.prefs.latest = err;
+                    }
+                }
             });
         });
         if !queued {
             self.prefs.checking = false;
             self.prefs.latest = "后台任务繁忙，请稍后重试".into();
+        }
+    }
+
+    fn download_verified_update(&mut self) {
+        if self.prefs.update_busy {
+            return;
+        }
+        let Some(entry) = self.prefs.update_entry.clone() else {
+            return;
+        };
+        let pubkey = match updater::embedded_pubkey() {
+            Ok(k) => k,
+            Err(e) => {
+                self.prefs.update_err = Some(e);
+                return;
+            }
+        };
+        self.prefs.update_busy = true;
+        self.prefs.update_progress = Some((0, None));
+        self.prefs.update_err = None;
+        self.prefs.update_staged = None;
+        let staging_root = service::root().join("updates");
+        let queued = self.job(move |engine, ui| async move {
+            let ui_prog = ui.clone();
+            let res = updater::download_and_verify_staging_with_progress(
+                &engine,
+                &entry.url,
+                &pubkey,
+                &entry.signature,
+                Some(&entry.version),
+                &staging_root,
+                move |done, total| {
+                    ui_prog.post(move |s, _w, _cx| {
+                        s.prefs.update_progress = Some((done, total));
+                    });
+                },
+            )
+            .await;
+            ui.post(move |s, _w, _cx| {
+                s.prefs.update_busy = false;
+                s.prefs.update_progress = None;
+                match res {
+                    Ok(path) => {
+                        s.prefs.latest = format!("v{} 已下载并通过签名校验", entry.version);
+                        s.prefs.update_staged = Some(path);
+                        s.notice = format!("更新包 v{} 验签通过，可手动定位安装", entry.version);
+                    }
+                    Err(err) => {
+                        s.prefs.update_err = Some(err.clone());
+                        s.notice = err;
+                    }
+                }
+            });
+        });
+        if !queued {
+            self.prefs.update_busy = false;
+            self.prefs.update_progress = None;
+            self.prefs.update_err = Some("后台任务繁忙，请稍后重试".into());
         }
     }
 
@@ -532,24 +621,26 @@ impl MainView {
                 field().label("默认下载目录（绝对路径）").child(
                     line()
                         .child(div().flex_1().min_w_0().child(path_input(&self.dir)))
-                        .children(cfg!(target_os = "windows").then(|| {
-                            btn("prefs-dir-pick", "浏览...", false, cx, |s, _w, cx| {
+                        .child(btn(
+                            "prefs-dir-pick",
+                            "浏览...",
+                            false,
+                            cx,
+                            |s, _w, cx| {
                                 let initial = s.dir.read(cx).value().to_string();
-                                s.job(move |_engine, ui| async move {
-                                    let picked = tokio::task::spawn_blocking(move || {
-                                        desktop::pick_folder_blocking(&initial)
+                                let task = desktop::prompt_folder(initial, cx);
+                                let ui = s.ui.clone();
+                                cx.background_executor()
+                                    .spawn(async move {
+                                        if let Some(dir) = task.await {
+                                            ui.post(move |s, w, cx| {
+                                                s.dir.update(cx, |i, cx| i.set_value(dir, w, cx));
+                                            });
+                                        }
                                     })
-                                    .await
-                                    .ok()
-                                    .flatten();
-                                    if let Some(dir) = picked {
-                                        ui.post(move |s, w, cx| {
-                                            s.dir.update(cx, |i, cx| i.set_value(dir, w, cx));
-                                        });
-                                    }
-                                });
-                            })
-                        }))
+                                    .detach();
+                            },
+                        ))
                         .child(btn(
                             "prefs-dir-default",
                             "恢复默认",
@@ -685,29 +776,29 @@ impl MainView {
                                 .min_w_0()
                                 .child(path_input(&self.prefs.yt_dlp)),
                         )
-                        .children(cfg!(target_os = "windows").then(|| {
-                            btn("prefs-ytdlp-pick", "浏览...", false, cx, |s, _w, cx| {
+                        .child(btn(
+                            "prefs-ytdlp-pick",
+                            "浏览...",
+                            false,
+                            cx,
+                            |s, _w, cx| {
                                 let initial = s.prefs.yt_dlp.read(cx).value().to_string();
-                                s.job(move |_engine, ui| async move {
-                                    let picked = tokio::task::spawn_blocking(move || {
-                                        desktop::pick_exe_blocking(
-                                            "选择 yt-dlp 可执行文件",
-                                            &initial,
-                                        )
+                                let task =
+                                    desktop::prompt_exe("选择 yt-dlp 可执行文件", initial, cx);
+                                let ui = s.ui.clone();
+                                cx.background_executor()
+                                    .spawn(async move {
+                                        if let Some(p) = task.await {
+                                            ui.post(move |s, w, cx| {
+                                                s.prefs
+                                                    .yt_dlp
+                                                    .update(cx, |i, cx| i.set_value(p, w, cx));
+                                            });
+                                        }
                                     })
-                                    .await
-                                    .ok()
-                                    .flatten();
-                                    if let Some(p) = picked {
-                                        ui.post(move |s, w, cx| {
-                                            s.prefs
-                                                .yt_dlp
-                                                .update(cx, |i, cx| i.set_value(p, w, cx));
-                                        });
-                                    }
-                                });
-                            })
-                        })),
+                                    .detach();
+                            },
+                        )),
                 ),
             )
             .child(
@@ -719,29 +810,29 @@ impl MainView {
                                 .min_w_0()
                                 .child(path_input(&self.prefs.ffmpeg)),
                         )
-                        .children(cfg!(target_os = "windows").then(|| {
-                            btn("prefs-ffmpeg-pick", "浏览...", false, cx, |s, _w, cx| {
+                        .child(btn(
+                            "prefs-ffmpeg-pick",
+                            "浏览...",
+                            false,
+                            cx,
+                            |s, _w, cx| {
                                 let initial = s.prefs.ffmpeg.read(cx).value().to_string();
-                                s.job(move |_engine, ui| async move {
-                                    let picked = tokio::task::spawn_blocking(move || {
-                                        desktop::pick_exe_blocking(
-                                            "选择 ffmpeg 可执行文件",
-                                            &initial,
-                                        )
+                                let task =
+                                    desktop::prompt_exe("选择 ffmpeg 可执行文件", initial, cx);
+                                let ui = s.ui.clone();
+                                cx.background_executor()
+                                    .spawn(async move {
+                                        if let Some(p) = task.await {
+                                            ui.post(move |s, w, cx| {
+                                                s.prefs
+                                                    .ffmpeg
+                                                    .update(cx, |i, cx| i.set_value(p, w, cx));
+                                            });
+                                        }
                                     })
-                                    .await
-                                    .ok()
-                                    .flatten();
-                                    if let Some(p) = picked {
-                                        ui.post(move |s, w, cx| {
-                                            s.prefs
-                                                .ffmpeg
-                                                .update(cx, |i, cx| i.set_value(p, w, cx));
-                                        });
-                                    }
-                                });
-                            })
-                        })),
+                                    .detach();
+                            },
+                        )),
                 ),
             )
             .child(
@@ -825,22 +916,37 @@ impl MainView {
                     ))
                     .child(
                         line()
-                            .child(btn("prefs-export-json", "导出任务 (JSON)", false, cx, |s, _w, _cx| {
-                                s.job(move |engine, ui| async move {
-                                    let Some(path) =
-                                        tokio::task::spawn_blocking(desktop::pick_json_save_blocking)
-                                            .await
-                                            .ok()
-                                            .flatten()
-                                    else {
-                                        return;
-                                    };
-                                    let res = migrate::export_tasks_json(&engine, &path).await;
-                                    ui.post(move |s, _w, _cx| match res {
-                                        Ok(n) => s.set_status(&format!("已导出 {n} 条任务到 JSON")),
-                                        Err(e) => s.set_status(&format!("导出失败：{e}")),
-                                    });
-                                });
+                            .child(btn("prefs-export-json", "导出任务 (JSON)", false, cx, |s, _w, cx| {
+                                let raw_dir = s.dir.read(cx).value().trim().to_string();
+                                let dir = if !raw_dir.is_empty() && Path::new(&raw_dir).is_absolute()
+                                {
+                                    PathBuf::from(raw_dir)
+                                } else {
+                                    service::downloads()
+                                };
+                                let task = desktop::prompt_json_save(dir, cx);
+                                let ui = s.ui.clone();
+                                cx.background_executor()
+                                    .spawn(async move {
+                                        if let Some(path) = task.await {
+                                            ui.post(move |s, _w, _cx| {
+                                                s.job(move |engine, ui| async move {
+                                                    let res =
+                                                        migrate::export_tasks_json(&engine, &path)
+                                                            .await;
+                                                    ui.post(move |s, _w, _cx| match res {
+                                                        Ok(n) => s.set_status(&format!(
+                                                            "已导出 {n} 条任务到 JSON"
+                                                        )),
+                                                        Err(e) => {
+                                                            s.set_status(&format!("导出失败：{e}"))
+                                                        }
+                                                    });
+                                                });
+                                            });
+                                        }
+                                    })
+                                    .detach();
                             }))
                             .child(btn("prefs-import-json", "导入任务 (JSON)", false, cx, |s, _w, cx| {
                                 let raw_dir = s.dir.read(cx).value().trim().to_string();
@@ -851,31 +957,35 @@ impl MainView {
                                 } else {
                                     default_dir()
                                 };
-                                s.job(move |engine, ui| async move {
-                                    let Some(path) =
-                                        tokio::task::spawn_blocking(desktop::pick_json_open_blocking)
-                                            .await
-                                            .ok()
-                                            .flatten()
-                                    else {
-                                        return;
-                                    };
-                                    let res = migrate::import_tasks_json(
-                                        &engine,
-                                        &path,
-                                        &fallback_dir,
-                                    )
-                                    .await;
-                                    ui.post(move |s, _w, _cx| match res {
-                                        Ok((imp, skip)) => {
-                                            s.resync();
-                                            s.set_status(&format!(
-                                                "已导入 {imp} 条任务（暂停态），跳过 {skip} 条"
-                                            ));
+                                let task = desktop::prompt_json_open(cx);
+                                let ui = s.ui.clone();
+                                cx.background_executor()
+                                    .spawn(async move {
+                                        if let Some(path) = task.await {
+                                            ui.post(move |s, _w, _cx| {
+                                                s.job(move |engine, ui| async move {
+                                                    let res = migrate::import_tasks_json(
+                                                        &engine,
+                                                        &path,
+                                                        &fallback_dir,
+                                                    )
+                                                    .await;
+                                                    ui.post(move |s, _w, _cx| match res {
+                                                        Ok((imp, skip)) => {
+                                                            s.resync();
+                                                            s.set_status(&format!(
+                                                                "已导入 {imp} 条任务（暂停态），跳过 {skip} 条"
+                                                            ));
+                                                        }
+                                                        Err(e) => {
+                                                            s.set_status(&format!("导入失败：{e}"))
+                                                        }
+                                                    });
+                                                });
+                                            });
                                         }
-                                        Err(e) => s.set_status(&format!("导入失败：{e}")),
-                                    });
-                                });
+                                    })
+                                    .detach();
                             })),
                     ),
             )
@@ -889,7 +999,7 @@ impl MainView {
         } else {
             "检查最新稳定版"
         };
-        panel(cx)
+        let mut card = panel(cx)
             .child(
                 Label::new("Anything Downloader")
                     .text_sm()
@@ -922,7 +1032,8 @@ impl MainView {
                                     s.check_release()
                                 })
                                 .icon(LucideIcon::RefreshCw)
-                                .loading(self.prefs.checking),
+                                .loading(self.prefs.checking)
+                                .disabled(self.prefs.update_busy),
                             )
                             .child(Label::new(self.prefs.latest.clone()).text_xs().text_color(
                                 if self.prefs.latest == "尚未检查" {
@@ -959,12 +1070,86 @@ impl MainView {
                         )
                         .icon(LucideIcon::FolderOpen),
                     ),
+            );
+        if self.prefs.update_busy {
+            let (done, total) = self.prefs.update_progress.unwrap_or((0, None));
+            let pct = total
+                .filter(|&t| t > 0)
+                .map_or(0.0, |t| (done as f32 / t as f32 * 100.0).min(100.0));
+            let label = match total {
+                Some(t) if t > 0 => format!(
+                    "正在下载并准备验签：{} / {}（{pct:.0}%）",
+                    Self::fmt_bytes(done),
+                    Self::fmt_bytes(t)
+                ),
+                _ => format!("正在下载并准备验签：{}", Self::fmt_bytes(done)),
+            };
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(Label::new(label).text_xs().text_color(muted))
+                    .child(Progress::new("about-upd-prog").small().value(pct)),
+            );
+        } else if let Some(staged) = self.prefs.update_staged.clone() {
+            card = card.child(
+                line().child(
+                    btn(
+                        "prefs-reveal-update",
+                        "定位已验签安装包",
+                        true,
+                        cx,
+                        move |s, _w, _cx| {
+                            let target = staged.clone();
+                            s.job(move |_engine, ui| async move {
+                                let ok = tokio::task::spawn_blocking(move || {
+                                    let dir = target
+                                        .parent()
+                                        .and_then(|p| p.to_str())
+                                        .unwrap_or_default();
+                                    let name = target.file_name().and_then(|n| n.to_str());
+                                    desktop::reveal_path_blocking(dir, name)
+                                })
+                                .await
+                                .unwrap_or(false);
+                                ui.post(move |s, _w, _cx| {
+                                    s.notice = if ok {
+                                        "已定位验签通过的安装包".into()
+                                    } else {
+                                        "无法定位安装包文件".into()
+                                    };
+                                });
+                            });
+                        },
+                    )
+                    .icon(LucideIcon::FolderOpen),
+                ),
+            );
+        } else if let Some(entry) = &self.prefs.update_entry {
+            card = card.child(
+                line().child(
+                    btn(
+                        "prefs-dl-update",
+                        format!("下载并验签 v{}", entry.version),
+                        true,
+                        cx,
+                        |s, _w, _cx| s.download_verified_update(),
+                    )
+                    .icon(LucideIcon::Download),
+                ),
+            );
+        }
+        if let Some(err) = &self.prefs.update_err {
+            card = card.child(Alert::warning("about-upd-err", err.clone()));
+        }
+        card.child(
+            Label::new(
+                "仅手动查询官方签名清单；发现新版本后可按需下载并通过内置 minisign 公钥验签，不会静默覆盖安装。",
             )
-            .child(
-                Label::new("仅手动查询 GitHub 最新稳定版本号，不执行自动下载或安装。")
-                    .text_xs()
-                    .text_color(muted),
-            )
+            .text_xs()
+            .text_color(muted),
+        )
     }
 }
 

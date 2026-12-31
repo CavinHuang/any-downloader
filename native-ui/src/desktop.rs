@@ -231,7 +231,7 @@ impl MainView {
                     .text_color(muted),
             );
 
-        if platform::SUPPORTED {
+        if platform::TRAY_SUPPORTED {
             let mut tray_row = line()
                 .gap_4()
                 .child(
@@ -264,7 +264,17 @@ impl MainView {
                     .small(),
                 );
             }
-            card = card.child(tray_row).child(
+            card = card.child(tray_row);
+        } else {
+            card = card.child(
+                Label::new("系统托盘仅在 Windows 平台可用，当前平台已自动降级。")
+                    .text_xs()
+                    .text_color(muted),
+            );
+        }
+
+        if platform::AUTOSTART_SUPPORTED {
+            card = card.child(
                 line()
                     .gap_4()
                     .child(
@@ -282,12 +292,6 @@ impl MainView {
                             .child(Tag::secondary().xsmall().child("独立预览自启项"))
                             .child(Label::new("不影响正式版").text_xs().text_color(muted)),
                     ),
-            );
-        } else {
-            card = card.child(
-                Label::new("系统托盘与开机自启仅在 Windows 平台可用，当前平台已自动降级。")
-                    .text_xs()
-                    .text_color(muted),
             );
         }
 
@@ -637,20 +641,175 @@ pub(super) fn is_window_hidden(w: &Window) -> bool {
     platform::is_window_hidden(w)
 }
 
-pub(super) fn pick_folder_blocking(initial: &str) -> Option<String> {
-    platform::pick_folder_blocking(initial)
+pub(super) fn prompt_folder(initial: String, cx: &App) -> Task<Option<String>> {
+    #[cfg(target_os = "windows")]
+    {
+        cx.background_executor()
+            .spawn(async move { platform::pick_folder_blocking(&initial) })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = initial;
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("选择保存目录".into()),
+        });
+        cx.background_executor().spawn(async move {
+            rx.await
+                .ok()?
+                .ok()??
+                .into_iter()
+                .next()
+                .map(|p| p.display().to_string())
+        })
+    }
 }
 
-pub(super) fn pick_exe_blocking(title: &str, initial: &str) -> Option<String> {
-    platform::pick_exe_blocking(title, initial)
+pub(super) fn prompt_exe(title: &'static str, initial: String, cx: &App) -> Task<Option<String>> {
+    #[cfg(target_os = "windows")]
+    {
+        cx.background_executor()
+            .spawn(async move { platform::pick_exe_blocking(title, &initial) })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = initial;
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(title.into()),
+        });
+        cx.background_executor().spawn(async move {
+            rx.await
+                .ok()?
+                .ok()??
+                .into_iter()
+                .next()
+                .map(|p| p.display().to_string())
+        })
+    }
 }
 
-pub(super) fn pick_json_open_blocking() -> Option<PathBuf> {
-    platform::pick_json_open_blocking()
+pub(super) fn prompt_json_open(cx: &App) -> Task<Option<PathBuf>> {
+    #[cfg(target_os = "windows")]
+    {
+        cx.background_executor()
+            .spawn(async move { platform::pick_json_open_blocking() })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("导入任务 JSON".into()),
+        });
+        cx.background_executor()
+            .spawn(async move { rx.await.ok()?.ok()??.into_iter().next() })
+    }
 }
 
-pub(super) fn pick_json_save_blocking() -> Option<PathBuf> {
-    platform::pick_json_save_blocking()
+pub(super) fn prompt_json_save(default_dir: PathBuf, cx: &App) -> Task<Option<PathBuf>> {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = default_dir;
+        cx.background_executor()
+            .spawn(async move { platform::pick_json_save_blocking() })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let rx = cx.prompt_for_new_path(&default_dir, Some("anything-tasks.json"));
+        cx.background_executor()
+            .spawn(async move { rx.await.ok()?.ok()? })
+    }
+}
+
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+fn xml_escape(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+fn desktop_exec_escape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('"');
+    for ch in raw.chars() {
+        match ch {
+            '\\' | '"' | '`' | '$' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '%' => out.push_str("%%"),
+            '\r' | '\n' => {}
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+pub(crate) fn macos_launch_agent_plist(exe: &Path) -> String {
+    let escaped = xml_escape(&exe.to_string_lossy());
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+<plist version=\"1.0\">\n\
+<dict>\n\
+  <key>Label</key>\n\
+  <string>com.anythingdownloader.gpui-preview</string>\n\
+  <key>ProgramArguments</key>\n\
+  <array>\n\
+    <string>{escaped}</string>\n\
+  </array>\n\
+  <key>RunAtLoad</key>\n\
+  <true/>\n\
+</dict>\n\
+</plist>\n"
+    )
+}
+
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+pub(crate) fn linux_autostart_desktop(exe: &Path) -> String {
+    let exec = desktop_exec_escape(&exe.to_string_lossy());
+    format!(
+        "[Desktop Entry]\n\
+Type=Application\n\
+Name=Anything Downloader (GPUI Preview)\n\
+Comment=Isolated GPUI preview client\n\
+Exec={exec}\n\
+Terminal=false\n\
+X-GNOME-Autostart-enabled=true\n"
+    )
+}
+
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+fn read_file_autostart(path: &Path) -> bool {
+    path.is_file()
+}
+
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+fn write_file_autostart(path: &Path, enable: bool, content: &str) -> Result<(), String> {
+    if enable {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("创建自启目录失败 ({:?})", e.kind()))?;
+        }
+        std::fs::write(path, content).map_err(|e| format!("写入开机自启配置失败 ({:?})", e.kind()))
+    } else {
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("移除开机自启配置失败 ({:?})", e.kind())),
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -883,7 +1042,8 @@ mod platform {
     const ICON_PNG: &[u8] = include_bytes!("../../src-tauri/icons/32x32.png");
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const RUN_VAL: &str = "AnythingGPUIpreview";
-    pub const SUPPORTED: bool = true;
+    pub const TRAY_SUPPORTED: bool = true;
+    pub const AUTOSTART_SUPPORTED: bool = true;
 
     pub struct TrayHandle {
         _tray: TrayIcon,
@@ -1078,7 +1238,8 @@ mod platform {
 #[cfg(not(target_os = "windows"))]
 mod platform {
     use super::{Path, PathBuf, TaskbarState, TrayAction, Window};
-    pub const SUPPORTED: bool = false;
+    pub const TRAY_SUPPORTED: bool = false;
+    pub const AUTOSTART_SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "linux"));
     pub struct TrayHandle;
     #[derive(Default)]
     pub struct TaskbarHandle;
@@ -1088,7 +1249,37 @@ mod platform {
     #[derive(Default)]
     pub struct BalloonHandle;
     impl BalloonHandle {
-        pub fn send(&mut self, _: &Window, _: &str, _: &str, _: bool) {}
+        pub fn send(&mut self, _: &Window, title: &str, body: &str, is_err: bool) {
+            #[cfg(target_os = "macos")]
+            {
+                let _ = is_err;
+                let _ = std::process::Command::new("osascript")
+                    .arg("-e")
+                    .arg("on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run")
+                    .arg("--")
+                    .arg(title)
+                    .arg(body)
+                    .spawn();
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let _ = std::process::Command::new("notify-send")
+                    .arg("--app-name=Anything Downloader (GPUI Preview)")
+                    .arg(if is_err {
+                        "--urgency=critical"
+                    } else {
+                        "--urgency=normal"
+                    })
+                    .arg("--")
+                    .arg(title)
+                    .arg(body)
+                    .spawn();
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            {
+                let _ = (title, body, is_err);
+            }
+        }
     }
     pub fn reveal_path_blocking(dir: &str, filename: Option<&str>) -> bool {
         #[cfg(target_os = "macos")]
@@ -1099,6 +1290,27 @@ mod platform {
                 .arg(&target)
                 .spawn()
                 .is_ok()
+        {
+            return true;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(target) = super::reveal_target_path(dir, filename)
+            && target.exists()
+            && let Ok(file_url) = url::Url::from_file_path(&target)
+            && std::process::Command::new("dbus-send")
+                .args([
+                    "--session",
+                    "--print-reply",
+                    "--dest=org.freedesktop.FileManager1",
+                    "/org/freedesktop/FileManager1",
+                    "org.freedesktop.FileManager1.ShowItems",
+                    &format!("array:string:{}", file_url.as_str()),
+                    "string:",
+                ])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|st| st.success())
         {
             return true;
         }
@@ -1121,23 +1333,57 @@ mod platform {
     pub fn is_window_hidden(_: &Window) -> bool {
         false
     }
-    pub fn pick_folder_blocking(_: &str) -> Option<String> {
-        None
-    }
-    pub fn pick_exe_blocking(_: &str, _: &str) -> Option<String> {
-        None
-    }
-    pub fn pick_json_open_blocking() -> Option<PathBuf> {
-        None
-    }
-    pub fn pick_json_save_blocking() -> Option<PathBuf> {
-        None
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn autostart_path() -> Option<PathBuf> {
+        #[cfg(target_os = "macos")]
+        {
+            dirs::home_dir()
+                .map(|h| h.join("Library/LaunchAgents/com.anythingdownloader.gpui-preview.plist"))
+        }
+        #[cfg(target_os = "linux")]
+        {
+            std::env::var_os("XDG_CONFIG_HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .or_else(|| dirs::home_dir().map(|h| h.join(".config")))
+                .map(|c| c.join("autostart/anything-downloader-gpui-preview.desktop"))
+        }
     }
     pub fn read_autostart() -> Result<bool, String> {
-        Ok(false)
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            Ok(autostart_path().is_some_and(|p| super::read_file_autostart(&p)))
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            Ok(false)
+        }
     }
-    pub fn set_autostart(_: bool) -> Result<(), String> {
-        Err("当前平台不支持开机自启".into())
+    pub fn set_autostart(enable: bool) -> Result<(), String> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let path = autostart_path().ok_or_else(|| "无法定位用户自启配置目录".to_string())?;
+            let content = if enable {
+                let exe = std::env::current_exe()
+                    .map_err(|e| format!("获取程序路径失败 ({:?})", e.kind()))?;
+                #[cfg(target_os = "macos")]
+                {
+                    super::macos_launch_agent_plist(&exe)
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    super::linux_autostart_desktop(&exe)
+                }
+            } else {
+                String::new()
+            };
+            super::write_file_autostart(&path, enable, &content)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = enable;
+            Err("当前平台不支持开机自启".into())
+        }
     }
 }
 
@@ -1244,5 +1490,29 @@ mod tests {
         let preview = clip_preview(&long);
         assert!(preview.ends_with('…'));
         assert_eq!(preview.chars().count(), 73);
+    }
+
+    #[test]
+    fn cross_platform_autostart_files_escape_and_roundtrip() {
+        let weird_exe = PathBuf::from("/Applications/A&B <App> \"v1\" 'x'$100%/bin");
+        let plist = super::macos_launch_agent_plist(&weird_exe);
+        assert!(plist.contains("com.anythingdownloader.gpui-preview"));
+        assert!(plist.contains("A&amp;B &lt;App&gt; &quot;v1&quot; &apos;x&apos;$100%/bin"));
+        assert!(!plist.contains("<App>"));
+
+        let desktop = super::linux_autostart_desktop(&weird_exe);
+        assert!(desktop.contains("Name=Anything Downloader (GPUI Preview)"));
+        assert!(desktop.contains("Exec=\"/Applications/A&B <App> \\\"v1\\\" 'x'\\$100%%/bin\""));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("sub").join("preview.desktop");
+        assert!(!super::read_file_autostart(&file));
+        super::write_file_autostart(&file, true, &desktop).unwrap();
+        assert!(super::read_file_autostart(&file));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), desktop);
+        super::write_file_autostart(&file, false, "").unwrap();
+        assert!(!super::read_file_autostart(&file));
+        // Deleting an already absent entry is idempotent
+        super::write_file_autostart(&file, false, "").unwrap();
     }
 }

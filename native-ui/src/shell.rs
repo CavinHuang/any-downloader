@@ -39,6 +39,15 @@ fn init_app_theme(cx: &mut App, initial_dark: bool) {
         None,
         cx,
     );
+    sync_notification_settings(cx);
+}
+
+fn sync_notification_settings(cx: &mut App) {
+    Theme::update(cx, |theme| {
+        theme.notification.placement = Anchor::BottomRight;
+        theme.notification.margins.bottom = px(42.0);
+        theme.notification.margins.right = px(14.0);
+    });
 }
 
 fn apply_app_theme(dark: bool, window: Option<&mut Window>, cx: &mut App) {
@@ -51,6 +60,7 @@ fn apply_app_theme(dark: bool, window: Option<&mut Window>, cx: &mut App) {
         sync_titlebar_theme(w, dark);
     }
     Theme::change(mode, window, cx);
+    sync_notification_settings(cx);
 }
 
 fn field_input(state: &Entity<InputState>) -> Input {
@@ -205,7 +215,8 @@ fn toast(msg: impl Into<SharedString>, warn: bool, window: &mut Window, cx: &mut
         Notification::warning(msg)
     } else {
         Notification::success(msg)
-    };
+    }
+    .placement(Anchor::BottomRight);
     window.push_notification(note, cx);
 }
 

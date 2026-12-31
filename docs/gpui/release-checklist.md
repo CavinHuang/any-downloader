@@ -106,10 +106,10 @@
 | `commands::open_task` | `延期/精简` | 默认只打开所在目录避免误执行未知下载文件 |
 | `commands::open_logs_dir` | `已实现` | `prefs.rs` 关于页 `打开日志目录` 按钮直接打开本次运行日志目录 |
 | `commands::open_external_url` | `原生替代` | `prefs.rs` 关于页采用原生 `Link` 组件跳转仓库地址 |
-| `commands::get_autostart` | `原生替代` / `跨平台待验` | `desktop.rs` 独立键 `AnythingGPUIpreview`（仅 Windows） |
-| `commands::set_autostart` | `原生替代` / `跨平台待验` | 同上，默认关闭、手动开启 |
-| `commands::check_app_update` | `已实现` | `updater.rs` + `prefs.rs` 关于页按代理手动查询 |
-| `commands::install_app_update` | `原生替代`（基础完成） | `updater.rs` 已完成 minisign 验签、版本绑定与暂存清理；自动覆盖安装器延期至正式渠道 |
+| `commands::get_autostart` | `原生替代` / `跨平台待验` | `desktop.rs` 隔离自启（Windows `AnythingGPUIpreview` / macOS LaunchAgent plist / Linux XDG desktop） |
+| `commands::set_autostart` | `原生替代` / `跨平台待验` | 同上，默认关闭、手动开启（含 XML / XDG `Exec` 转义与单测） |
+| `commands::check_app_update` | `已实现` | `updater.rs` + `prefs.rs` 关于页按代理优先查询官方签名清单 `latest.json` 并回退 GitHub Release API（SemVer 比较） |
+| `commands::install_app_update` | `已实现`（暂存验签） | `updater.rs` + `prefs.rs` 带进度下载暂存至 `updates/`、内置 minisign 验签与版本绑定、验签后手动定位安装包（静默覆盖安装延期至正式渠道） |
 
 ---
 
@@ -125,7 +125,7 @@
 | `download-dismiss` | `已实现` | `popups.rs` 独立确认弹窗取消 / `Esc` / 关窗自动拒绝当前批次 |
 | `progress-targets` | `已实现` | `popups.rs` 独立进度弹窗 `ProgressTargets` 实时同步 |
 | `completed-files-changed` | `原生替代` | 列表/完成页状态驱动 |
-| `app-update-progress` | `延期/精简` | 正式安装器接入时补进度回调 |
+| `app-update-progress` | `已实现` | `updater.rs` `download_and_verify_staging_with_progress` 经 `UiTx` 实时更新关于页进度条 |
 | `net-speed-progress` | `已实现` | `net.rs` 经 `UiTx` 推送实时测速进度 |
 
 ---
@@ -134,13 +134,13 @@
 
 | 原 Tauri 插件 | GPUI 替代实现 | 状态 |
 |---|---|---|
-| `tauri_plugin_notification` | Windows 隐藏态 `Shell_NotifyIconW`（`NIF_INFO`）+ 前台非列表页应用内 `Notification` toast + `gpui_notify` 持久化开关 | `已实现` / `跨平台待验` |
-| `tauri_plugin_opener` | `open = "5"`（仅在 `spawn_blocking` 中打开本地目录） | `已实现` |
-| `tauri_plugin_dialog` | `rfd = "=0.16.0"`（目录/可执行文件/JSON 弹窗） | `已实现` / `跨平台待验` |
+| `tauri_plugin_notification` | 隐藏态 Windows `Shell_NotifyIconW`（`NIF_INFO`）/ macOS `osascript` / Linux `notify-send` + 前台右下角应用内 Toast + `gpui_notify` 开关 | `已实现` / `跨平台待验` |
+| `tauri_plugin_opener` | `open = "5"`（仅在 `spawn_blocking` 中打开本地目录；Linux 定位文件优先 `dbus-send`） | `已实现` / `跨平台待验` |
+| `tauri_plugin_dialog` | Windows `rfd = "=0.16.0"` + macOS/Linux GPUI `prompt_for_paths` / `prompt_for_new_path` | `已实现` / `跨平台待验` |
 | `tauri_plugin_clipboard_manager` | GPUI 内置 `cx.read_from_clipboard` / `write_to_clipboard` | `已实现` |
-| `tauri_plugin_updater` | `minisign-verify = "0.2.5"` + `updater.rs` | `已实现`（校验层） |
+| `tauri_plugin_updater` | `minisign-verify = "0.2.5"` + `updater.rs`（`latest.json` 清单解析、带进度暂存下载、验签与损坏清理） | `已实现`（暂存验签） |
 | `tauri_plugin_process` | `cx.quit()` + `Service::drop` 协作暂停与落盘 | `已实现` |
-| `tauri_plugin_autostart` | `winreg = "0.55"`（隔离键 `AnythingGPUIpreview`） | `原生替代` / `跨平台待验` |
+| `tauri_plugin_autostart` | Windows `winreg`（`AnythingGPUIpreview`）/ macOS LaunchAgent plist / Linux XDG autostart `.desktop` | `原生替代` / `跨平台待验` |
 | `tauri_plugin_single_instance` | `std::fs::File::try_lock` 数据目录 `.lock` 独占锁 | `已实现` |
 
 > **Windows 体验补充**：已接入原生 `ITaskbarList3` COM 任务栏进度条（`desktop.rs`，正常/不确定/暂停状态与 0–100 桶去重），并修复多窗口 `cx.observe_keystrokes` 全局监听导致的 `Esc` 串窗关闭缺陷（按 `WindowId` 隔离）。
@@ -185,4 +185,4 @@ $env:ANYTHING_GPUI_ROOT = "$env:LOCALAPPDATA\Anything-GPUI-Preview"
 2. **多 DPI / 输入法 / 真实交互全覆盖**：本机仅验证 125% DPI（含 `860×540`、`1080×720`、`1440×900`、`1350×900`）与 `WM_CHAR` 中文过滤；100%/150%/200% 缩放、跨屏移动与微软拼音 IME 候选窗需人工复核。
 3. **同口径性能决策（C02，已完成隔离对比）**：已通过 `ANYTHING_DL_ISOLATED=1` 完成 Windows 11 / 125% DPI 下 Tauri `dl-app.exe` 与 GPUI 真实 0 / 100 / 10,000 SQLite 同口径整棵进程树对比及 GPUI `10,000/32` 60 s × 3 轮长跑（详见 [性能基准报告](perf-benchmark.md)）。可选补测项仅余硬件级 ETW/PresentMon GPU 呈现时间戳、Input-to-Photon 延迟及跨平台实机性能。
 4. **签名与安装器渠道（D08）**：隔离版 Windows NSIS 预览安装器脚本（`scripts/gpui-installer.nsi`）已集成至 `scripts/package-gpui.ps1` 并完成本地编译与元数据校验（未运行安装器）；正式 DMG/AppImage、代码签名/公证以及生产 minisign 私钥发布链路仍需在切换正式渠道前单独配置。
-5. **精简/延期项决策**：产品需确认独立进度窗/完成浮窗、关机/休眠电源动作、拖拽排序、远程访问与站点镜像面板是否纳入 v0.9.0 首发或顺延至 v0.9.x。
+5. **精简/延期项决策**：产品需确认关机/休眠电源动作、拖拽排序、独立完成浮窗与全文内容检索是否纳入 v0.9.0 首发或顺延至 v0.9.x。

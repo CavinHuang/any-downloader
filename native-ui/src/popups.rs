@@ -442,35 +442,34 @@ impl ConfirmPopup {
 
     fn pick_dir(&mut self, cx: &mut Context<Self>) {
         let initial = self.dir_in.read(cx).value().to_string();
+        let task = desktop::prompt_folder(initial, cx);
         let ok = self
             .main_view
-            .update(cx, |main, _cx| {
-                main.job(move |_eng, ui| async move {
-                    let picked = tokio::task::spawn_blocking(move || {
-                        desktop::pick_folder_blocking(&initial)
-                    })
-                    .await
-                    .ok()
-                    .flatten();
-                    if let Some(dir) = picked {
-                        ui.post(move |main, _w, cx| {
-                            if let Some(h) = &main.popups.confirm {
-                                let view = h.view.clone();
-                                let _ = h.window.update(cx, |_, w, cx| {
-                                    view.update(cx, |v, cx| {
-                                        v.dir_in.update(cx, |i, cx| i.set_value(dir, w, cx));
-                                        v.error = None;
-                                        cx.notify();
+            .update(cx, |main, cx| {
+                let ui = main.ui.clone();
+                cx.background_executor()
+                    .spawn(async move {
+                        if let Some(dir) = task.await {
+                            ui.post(move |main, _w, cx| {
+                                if let Some(h) = &main.popups.confirm {
+                                    let view = h.view.clone();
+                                    let _ = h.window.update(cx, |_, w, cx| {
+                                        view.update(cx, |v, cx| {
+                                            v.dir_in.update(cx, |i, cx| i.set_value(dir, w, cx));
+                                            v.error = None;
+                                            cx.notify();
+                                        });
                                     });
-                                });
-                            }
-                        });
-                    }
-                })
+                                }
+                            });
+                        }
+                    })
+                    .detach();
+                true
             })
             .unwrap_or(false);
         if !ok {
-            self.error = Some("后台繁忙，未能打开目录选择器".into());
+            self.error = Some("无法打开目录选择器，请重试".into());
             cx.notify();
         }
     }
@@ -738,7 +737,7 @@ impl Render for ConfirmPopup {
                     field().label("保存目录").child(
                         line()
                             .child(div().flex_1().min_w_0().child(path_input(&self.dir_in)))
-                            .children(cfg!(target_os = "windows").then(|| {
+                            .child(
                                 popup_btn(
                                     "cp-pick-dir",
                                     "浏览...",
@@ -748,8 +747,8 @@ impl Render for ConfirmPopup {
                                         view_pick.update(cx, |v, cx| v.pick_dir(cx));
                                     },
                                 )
-                                .icon(LucideIcon::FolderOpen)
-                            })),
+                                .icon(LucideIcon::FolderOpen),
+                            ),
                     ),
                 ),
             ),
