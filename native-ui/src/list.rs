@@ -279,7 +279,7 @@ impl MainView {
                     })),
             )
             .child(div().flex_1().min_w_0().child("任务名称"))
-            .child(div().w(px(110.)).flex_shrink_0().child("进度"))
+            .child(div().w(px(114.)).flex_shrink_0().child("进度"))
             .children(show_speed.then(|| {
                 div().w(px(90.)).flex_shrink_0().flex().justify_end().child(
                     if self.service.is_some() {
@@ -1092,11 +1092,11 @@ impl MainView {
         let progress = div()
             .flex()
             .items_center()
-            .gap(px(6.))
-            .w(px(110.))
+            .gap(px(4.))
+            .w(px(114.))
             .flex_shrink_0()
             .child(
-                div().w(px(66.)).child(
+                div().w(px(76.)).child(
                     Progress::new(("row-prog", idx))
                         .small()
                         .value(pct as f32)
@@ -1105,7 +1105,7 @@ impl MainView {
             )
             .child(
                 div()
-                    .w(px(38.))
+                    .w(px(34.))
                     .text_right()
                     .font_family(MONO_FONT)
                     .text_size(px(11.5))

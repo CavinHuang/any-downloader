@@ -359,21 +359,34 @@ impl MainView {
                     .gap(px(6.0))
                     .text_size(px(12.0))
                     .text_color(muted)
-                    .child("仅监听")
                     .child(
                         div()
-                            .font_family(MONO_FONT)
-                            .text_size(px(12.0))
-                            .text_color(secondary)
-                            .child(format!("127.0.0.1:{DEFAULT_BRIDGE_PORT}")),
+                            .flex()
+                            .items_center()
+                            .gap(px(2.0))
+                            .child("仅监听")
+                            .child(
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(12.0))
+                                    .text_color(secondary)
+                                    .child(format!("127.0.0.1:{DEFAULT_BRIDGE_PORT}")),
+                            ),
                     )
-                    .child("· 令牌：")
+                    .child("·")
                     .child(
                         div()
-                            .font_family(MONO_FONT)
-                            .text_size(px(12.0))
-                            .text_color(secondary)
-                            .child(token_desc),
+                            .flex()
+                            .items_center()
+                            .gap(px(2.0))
+                            .child("令牌：")
+                            .child(
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(12.0))
+                                    .text_color(secondary)
+                                    .child(token_desc),
+                            ),
                     ),
             )
             .child(

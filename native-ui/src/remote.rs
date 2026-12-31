@@ -131,7 +131,7 @@ impl MainView {
                         s.remote.qr_img = qr;
                         s.remote.status =
                             format!("已监听局域网端口 {port}（手机扫码即可推送链接）");
-                        s.notice = format!("局域网远程添加已开启（端口 {port}）");
+                        s.notice = "局域网远程添加已开启".into();
                     }
                     Err(err) => {
                         s.remote.running = false;

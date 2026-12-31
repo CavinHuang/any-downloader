@@ -392,6 +392,7 @@ fn main() {
             .with_assets(gpui_kit::assets::AllAssets)
             .run(move |cx| {
                 gpui_kit::init(cx);
+                gpui_kit::component::set_locale("zh-CN");
                 init_app_theme(cx, app_cfg.dark);
                 let main_win_id: Arc<Mutex<Option<WindowId>>> = Arc::new(Mutex::new(None));
                 let main_win_id_close = Arc::clone(&main_win_id);

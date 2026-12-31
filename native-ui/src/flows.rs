@@ -685,7 +685,7 @@ impl MainView {
                         })
                     })),
             );
-        if real {
+        if real && self.dir.read(cx).value().trim().is_empty() {
             dir_card = dir_card.child(
                 Label::new(format!(
                     "留空默认保存到：{}",
@@ -745,7 +745,6 @@ impl MainView {
                         }
                     },
                 ))
-                .child(btn("cr-back", "返回列表", false, cx, |s, _, _| s.go(0)))
                 .into_any_element(),
         ];
         page_frame(

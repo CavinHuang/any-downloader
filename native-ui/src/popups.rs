@@ -1380,11 +1380,11 @@ impl Render for ProgressPopup {
                         .w_full()
                         .h(px(10.0))
                         .rounded(px(4.0))
-                        .bg(track)
+                        .bg(cx.theme().background)
                         .overflow_hidden()
                         .flex()
                         .flex_row()
-                        .gap(px(1.0));
+                        .gap(px(2.0));
                     for seg in &rec.segments {
                         let span = seg.end.saturating_sub(seg.start).max(1);
                         let frac = (seg.written as f32 / span as f32).clamp(0.0, 1.0);

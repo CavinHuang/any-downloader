@@ -10,7 +10,7 @@
 |D03|Windows 独立预览接入 dl-engine|本地 HTTP 闭环通过，积压与异常退出待补测|U03 七张截图初检通过|
 |D04–05|全功能接入已交付（高级操作/嗅探/HLS/确认流）|C04–05 本地集成 28 项通过，异常强杀与媒体合并全集待补测|U04–05 静态复核无硬性阻断，动态/IME/多 DPI 待补|
 |D06–07|设置持久化/诊断/扩展 HTTP 桥接与桌面集成已交付|本地协议/隔离/注册表未污染已核，跨平台与无闪窗待补|U06 静态复核无硬性阻断，U07 托盘与重连待实测|
-|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（彻底迁移至 `gpui-kit = "=1.2.0"`、补齐远程/二维码、站点解析/镜像测速、任务栏进度、后台通知、文件定位、多窗口 `Esc` 隔离、扩展包/教程卡片、首屏可见翻页、像素级 UI 对齐打磨、Linux CI 守卫与隔离版 Windows NSIS 预览安装器）|C08–09 Windows 本地全检通过（`native-ui` 51 / 工作区 201）；跨平台 CI 与正式签名待执行|U08–09 本轮独立对齐复核 **13/13 通过**（0 阻断，全套 **25** 张截图归档）；多 DPI/真实 IME 候选窗/macOS/Linux 待测|
+|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（彻底迁移至 `gpui-kit = "=1.2.0"` 并启用 `set_locale("zh-CN")`、补齐远程/二维码、站点解析/镜像测速、任务栏进度、后台通知、文件定位、多窗口 `Esc` 隔离、扩展包/教程卡片、全中文首屏可见分页、像素级 UI 收尾、Linux CI 守卫与隔离版 Windows NSIS 预览安装器）|C08–09 Windows 本地全检通过（`native-ui` 51 / 工作区 201）；跨平台 CI 与正式签名待执行|U08–09 本轮最终收尾独立复核 **9/9 通过**（0 阻断，全套 **25** 张截图归档）；多 DPI/真实 IME 候选窗/macOS/Linux 待测|
 
 ## C00 · Codex 独立复核
 
@@ -314,3 +314,27 @@ Antigravity 两条开发线并行交付，Codex 复审后集成。Windows 标题
   - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
   - `.smoke/Anything-GPUI-full-windows-x64.zip`（`16,778,681` bytes）：SHA256 `5E8E2E9A1DD7005D29AF5D106EF1A8242AE28F570C5BB90D6EDE38703589E6F5`
   - `.smoke/Anything-GPUI-full-screenshots.zip`（25 张 PNG，`1,910,107` bytes）：SHA256 `6191AC5047548BD095AF3F394434419F631DB58920B45A894D5572212567B45D`
+
+## 2026-12-31 · 启用 `gpui-component` 简体中文语言包与最后 6 处 UI 精细收尾
+
+在 `feature/gpui-0.9` 上启用 `gpui_kit::component::set_locale("zh-CN")` 并完成 6 处细节打磨（`crates/dl-*`、`src-tauri/*`、`native-ui/Cargo.toml`、`native-ui/Cargo.lock`、`main` 均未改动，未推送）。
+
+- **源码收尾（6 个文件）**：
+  - `native-ui/src/main.rs`：在 `gpui_kit::init(cx)` 后调用 `gpui_kit::component::set_locale("zh-CN")`，启用 `gpui-component-1.2.0` 内置简体中文语言包，底部分页按钮自动显示 `< 上一页` / `下一页 >`。
+  - `native-ui/src/bridge.rs`：将 `仅监听` 与 `127.0.0.1:14371`、`令牌：` 与脱敏值各自紧耦合（`gap(px(2.0))`），消除外层 `gap` 拉宽问题。
+  - `native-ui/src/remote.rs`：开启态 `self.notice` 精简为 `"局域网远程添加已开启"`，不再在底栏重复端口号。
+  - `native-ui/src/flows.rs`：新建页仅在保存目录为空时显示 `"留空默认保存到：..."`；移除底部重复的 `返回列表` 按钮（保留右上角入口与 `Esc`）。
+  - `native-ui/src/popups.rs`：8 线程分段进度条外层底色改为 `cx.theme().background`、`gap(px(2.0))`，呈现清晰白色细分隔线。
+  - `native-ui/src/list.rs`：进度列宽调为 `114px`、进度条加长至 `76px`、间距收紧至 `4px`、百分比宽 `34px` 右对齐。
+- **自动化验证与独立 UI 复核**：
+  - `native-ui`：`cargo +1.100.1 fmt --check`、`rustfmt +1.100.1 --edition 2024 --check src/shell.rs`、`clippy --release --locked --all-targets -- -D warnings` 全部零警告通过；`test --release --locked` **51 passed, 0 failed, 0 ignored**；`build --release --locked` 通过；静态残留扫描 **0** 匹配。
+  - 三套 Windows QA 脚本（`capture.py`、`qa_popups.py`、`qa_dynamic.py`）全部退出码 `0`：25 张 PNG 全新鲜，`demo.bin` / `popup-demo.bin` 逐字节一致，`AlertDialog` `Esc` 关闭（`diff=0.754`），`ctrl_n=0.053`，中文 `WM_CHAR` `"镜像"` 过滤（`zh=0.044`），SQLite `integrity_check == ok`，无 `AnythingGPUIpreview` 注册表残留，日志干净。
+  - 独立只读审查员 `1bbd1dea-48ab-45ef-8ed9-0ff8fbc97709`（未读取源码）逐张核验 9 张受影响截图：结论 **`PASS（9/9 通过，阻断项：0）`**（底部分页全中文 `< 上一页` / `下一页 >`，7 条 `2px` 白色分段分隔线清晰，`23` 底栏去端口，`22` 单处 `返回列表` 且无重复路径，`14` 全部 `%` 右缘零偏差对齐于 `x=838`）。
+  - 诚实记录剩余轻微非阻塞建议：`01` 跨页切回列表时瞬态 Toast 可能短暂位于右上角、`10`/`11` 全角冒号自然间距微调、`18` 空段轨道分隔对比度、`01` 宽屏进度列留白、`22` 重复链接按钮交互说明。
+- **更新后产物与校验和**（安装器仅编译校验，未执行）：
+  - `E:\cargo-target\release\anything-native-preview.exe`（`45,662,208` bytes）：SHA256 `9115F709DB4F753DC0EC8E4664C1B682E909AC6A4606F9A168BE2432912137D8`
+  - `.smoke/dist/Anything-GPUI-v0.9.0-preview.1-windows-x64.zip`（`16,778,812` bytes）：SHA256 `38DADEFB36AEF346595B81A911787DA846C83626986B30854FB880DB06CB2DA3`
+  - `.smoke/dist/Anything-GPUI-v0.9.0-preview.1-windows-x64-setup.exe`（`11,006,021` bytes，NSIS LZMA 23.9%）：SHA256 `4B9D9A81B172312F0FD0A2F70D17CB8C567973A2EE992F9BCB92E6AC410249C0`
+  - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
+  - `.smoke/Anything-GPUI-full-windows-x64.zip`（`16,778,812` bytes）：SHA256 `38DADEFB36AEF346595B81A911787DA846C83626986B30854FB880DB06CB2DA3`
+  - `.smoke/Anything-GPUI-full-screenshots.zip`（25 张 PNG，`1,903,748` bytes）：SHA256 `C6A35B60D3077739301E6355EEC99F1270A39E73E5F25430ED7CA059C98C6B75`
