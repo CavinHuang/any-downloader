@@ -956,3 +956,57 @@ fn warning_notice_classification_matches_errors_and_instance_lock() {
     assert!(!crate::is_warning_notice("已提交 1 个下载任务"));
     assert!(!crate::is_warning_notice(""));
 }
+
+#[test]
+fn popup_probe_confirm_defer_and_started_progress_segments() {
+    let root = tempfile::tempdir().unwrap();
+    let out = root.path().join("popup-out");
+    let data: Vec<u8> = (0..262_144).map(|i| ((i * 53) % 251) as u8).collect();
+    let server = Server::start(Source::mem(data.clone()), Options::default()).unwrap();
+    let url = server.url();
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let probed = rt.block_on(async {
+        let client = dl_net::client::build_client(None).unwrap();
+        dl_net::probe::probe(&client, &url, &std::collections::HashMap::new())
+            .await
+            .unwrap()
+    });
+    assert_eq!(probed.total_bytes, Some(262_144));
+    assert!(probed.segmented);
+
+    let service = Service::start(root.path().to_owned());
+    service
+        .send(Action::Add {
+            urls: vec![url],
+            dir: out.display().to_string(),
+            paused: false,
+        })
+        .unwrap();
+
+    let mut saw_started = false;
+    let mut done_rec = None;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while done_rec.is_none() {
+        let started = service.drain_started();
+        if !started.is_empty() {
+            saw_started = true;
+        }
+        let (recs, _, _) = service.drain();
+        for rec in recs {
+            if rec.status == 4 {
+                done_rec = Some(rec);
+            }
+        }
+        assert!(Instant::now() < deadline, "popup download did not finish");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        saw_started,
+        "expected EngineEvent::Started via drain_started"
+    );
+    let rec = done_rec.unwrap();
+    assert_eq!(rec.percent, 100);
+    assert_eq!(std::fs::read(out.join(&rec.name)).unwrap(), data);
+    server.stop();
+}

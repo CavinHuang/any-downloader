@@ -8,6 +8,7 @@ mod live;
 mod migrate;
 mod net;
 mod ops;
+mod popups;
 mod prefs;
 mod updater;
 use dl_engine::Engine;
@@ -332,18 +333,36 @@ fn main() {
             .with_assets(gpui_kit::assets::Assets)
             .run(move |cx| {
                 gpui_kit::init(cx);
-                cx.on_window_closed(|cx, _| {
-                    if cx.windows().is_empty() {
+                let main_win_id: Arc<Mutex<Option<WindowId>>> = Arc::new(Mutex::new(None));
+                let main_win_id_close = Arc::clone(&main_win_id);
+                cx.on_window_closed(move |cx, closed_id| {
+                    let is_main = main_win_id_close
+                        .lock()
+                        .ok()
+                        .and_then(|slot| *slot)
+                        .is_some_and(|id| id == closed_id);
+                    if is_main {
+                        for win in cx.windows() {
+                            if win.window_id() != closed_id {
+                                let _ = win.update(cx, |_, w, _| w.remove_window());
+                            }
+                        }
+                        cx.quit();
+                    } else if cx.windows().is_empty() {
                         cx.quit();
                     }
                 })
                 .detach();
                 let opened_in_win = Arc::clone(&opened_in_app);
+                let main_win_id_open = Arc::clone(&main_win_id);
                 let log_in_win = log_in_app.clone();
                 let win_cfg = app_cfg.clone();
                 let open_task =
                     gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                         opened_in_win.store(true, Ordering::SeqCst);
+                        if let Ok(mut slot) = main_win_id_open.lock() {
+                            *slot = Some(window.window_handle().window_id());
+                        }
                         append_log(&log_in_win, "window_opened");
                         window.set_window_title("Anything Downloader · 预览");
                         let mode = if win_cfg.dark {

@@ -10,7 +10,7 @@
 |D03|Windows 独立预览接入 dl-engine|本地 HTTP 闭环通过，积压与异常退出待补测|U03 七张截图初检通过|
 |D04–05|全功能接入已交付（高级操作/嗅探/HLS/确认流）|C04–05 本地集成 28 项通过，异常强杀与媒体合并全集待补测|U04–05 静态复核无硬性阻断，动态/IME/多 DPI 待补|
 |D06–07|设置持久化/诊断/扩展 HTTP 桥接与桌面集成已交付|本地协议/隔离/注册表未污染已核，跨平台与无闪窗待补|U06 静态复核无硬性阻断，U07 托盘与重连待实测|
-|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（含 4 项 UI 修复、隔离 Tauri 对比与 [检查表](release-checklist.md)）|C08–09 Windows 本地全检通过（`native-ui` 38 / 工作区 201）；跨平台 CI 与正式签名待执行|U08–09 4 项细节修复复核全部通过（深色副标题对比度轻微建议）；跨 DPI/IME/macOS/Linux 待测|
+|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（含独立确认/进度弹窗、4 项 UI 修复、隔离 Tauri 对比与 [检查表](release-checklist.md)）|C08–09 Windows 本地全检通过（`native-ui` 41 / 工作区 201）；跨平台 CI 与正式签名待执行|U08–09 独立确认/进度弹窗与 4 项细节修复复核全部通过；跨 DPI/IME/macOS/Linux 待测|
 
 ## C00 · Codex 独立复核
 
@@ -141,3 +141,25 @@ Antigravity 两条开发线并行交付，Codex 复审后集成。Windows 标题
   - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
   - `.smoke/Anything-GPUI-full-windows-x64.zip`（`14,767,037` bytes）：SHA256 `9F9933520339F696272D9F5500B298A44F1B4401C1B62F01D9232C4222BEAA11`
   - `.smoke/Anything-GPUI-full-screenshots.zip`（15 张 PNG，`980,363` bytes）：SHA256 `F1E1286EBACFFE7ECFF936BBCBF2A5994C2B3E315A8A3E6BFB15C248EBBA6128`
+
+## 2026-12-31 · 独立原生下载确认与进度弹窗（`popups.rs`）
+
+在 `feature/gpui-0.9` 上新增真正的 GPUI 多窗口**下载确认弹窗**与**下载进度弹窗**，主窗口保持最小化/托盘隐藏时仍可自动唤起并完整操作，关闭弹窗不退出后台进程。未推送，未改动 `main` / 正式版 `v0.8.3`。
+
+- **实现范围**：
+  - `native-ui/src/service.rs`：新增 `SegSnap` 实时分段快照、`Record::segments` 与 `Service::drain_started()`（去重 `EngineEvent::Started`）；`upsert_authoritative` 在运行态保留分段信息、完成态补齐已写字节、排队/取消态清空。
+  - `native-ui/src/popups.rs`（新）：
+    - **独立确认下载弹窗（`ConfirmPopup`，`600×490`）**：浏览器扩展推送时自动弹出（无需打开主窗口），支持单文件改名、原生 `浏览...` 目录选择、按需 `探测大小`（`dl_net::probe::probe` 返回大小/MIME/断点续传标志）、`稍后下载`（暂停态）、多批排队、`Esc` / `X` 拒绝当前批次。
+    - **独立下载进度弹窗（`ProgressPopup`，`640×520`）**：任务启动后自动唤起（主窗最小化时后台保持 10 Hz 推送、无弹窗时恢复 1 Hz 降频），含实时进度条、速度、ETA、8 线程分段进度条（默认折叠明细避免底边裁切，`展开分段` 可切换）、单任务限速页签、多任务切换标签及 `打开主界面` / `打开目录` / 暂停 / 恢复 / 取消（二步确认）/ 重试。
+  - `native-ui/src/main.rs`、`bridge.rs`、`shell.rs`、`desktop.rs`、`prefs.rs`、`flows.rs`、`live.rs`：主窗口与子弹窗生命周期解耦（关主窗同步销毁子窗退出、关子窗保持主进程运行）、深浅主题实时联动、设置 `gpui_popup_progress` 持久化（桌面集成开关 `独立进度弹窗`，默认开）、详情页补 `独立进度窗` 入口、`live.rs` 删任务同步移除追踪项；同步微调深色 `Palette::muted` 至 `0x9aa8bf` 改善副标题对比度。
+- **验证与多窗口 QA**：
+  - `native-ui`：`cargo +1.100.1 fmt --check`、`rustfmt +1.100.1 --edition 2024 --check src/shell.rs`、`clippy --release --locked --all-targets -- -D warnings` 全部零警告通过；测试 **41 passed, 0 failed**（新增 2 项 `popups` 单测 + 1 项 `popup_probe_confirm_defer_and_started_progress_segments` 集成测试）。
+  - `.smoke/d04/capture.py`（`01`–`13`）、`.smoke/d04/qa_dynamic.py`（`U01`–`U03`、`U06`、`U07`）均退出码 `0`、`demo.bin` 逐字节校验一致、SQLite 完整性正常、无 `AnythingGPUIpreview` 注册表残留。
+  - `.smoke/d04/qa_popups.py`（主窗口先 `SW_MINIMIZE`）：经真实 HTTP 桥接 `POST /rpc` `task.confirm` 触发独立确认窗 → 点击 `探测大小` 显示 **`2.0 MB application/octet-stream 支持断点续传`** → 点击 `立即下载` 自动关闭确认窗并唤起进度窗（主窗口全程保持最小化）→ 抓取真实 **29%** 传输中截图（`255.7 KB/s`、`6s` ETA、8 段实时蓝色填充）→ 完成态 **100%** 并逐字节核验 `popup-demo.bin` → 关闭进度窗主进程仍存活 → 主窗优雅退出码 `0`，日志干净。
+  - 独立只读 UI 复核（未读取源码）：首轮指出 `18` 下载过快抓成完成态及展开分段导致卡片底边裁切；调整默认折叠分段明细、加高进度窗至 `520` 并补 `.pb_6()`、禁用按钮透明度提至 `0.62`、按钮简写为 `稍后下载` 并放慢测试服务端后重抓复审，最终结论 **`通过`**（`16`–`19` 全部 `通过`）。
+- **更新后产物与校验和**：
+  - `E:\cargo-target\release\anything-native-preview.exe`：SHA256 `604B4F19E4BE276DCE1C88FE5A97A59D05A9879CF3134E3F3B5F4F8E98790D4E`
+  - `.smoke/dist/Anything-GPUI-v0.9.0-preview.1-windows-x64.zip`（`15,156,477` bytes）：SHA256 `DECAE575AAB45D609737B5899EBAC839B81CADB44AEBE3FBED52B04E6F420EAB`
+  - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
+  - `.smoke/Anything-GPUI-full-windows-x64.zip`（`14,979,521` bytes）：SHA256 `CC88E452CEAE3332F7EFD9EDEBE5A8F6C04DD73F959B7CFE6E3B70701DD6FBAD`
+  - `.smoke/Anything-GPUI-full-screenshots.zip`（19 张 PNG，`1,106,319` bytes）：SHA256 `7696AF7B7A14990B346EE497A338E7834BF4BE50BBF7D83710B3900BA0565FF1`

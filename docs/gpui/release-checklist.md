@@ -49,8 +49,8 @@
 
 | 原命令 | GPUI 状态 | 对应实现 / 说明 |
 |---|---|---|
-| `progress::show_progress` | `延期/精简` | 合并为主窗内嵌进度页（`flows.rs`），未拆独立 OS 窗 |
-| `progress::progress_targets` | `延期/精简` | 随主窗选中任务 `detail` 状态切换 |
+| `progress::show_progress` | `已实现` | `popups.rs` 独立下载进度弹窗（`640×520`，支持从任务详情页手动打开） |
+| `progress::progress_targets` | `已实现` | `popups.rs` `ProgressTargets` 多任务切换标签与终态保持 |
 | `progress::progress_snapshot` | `已实现` | `service.rs` 合并快照与实时速度/字节统计 |
 | `progress::set_progress_rate` | `已实现` | `ops.rs` 下载中单任务实时限速 + `prefs.rs` 全局限速 |
 | `progress::set_progress_completion` | `延期/精简` | 关机/休眠等电源动作暂未迁移至预览端 |
@@ -74,7 +74,7 @@
 |---|---|---|
 | `browser_download::request_download` | `已实现` | `bridge.rs` 经 `dl-ipc` 确认回调入队 |
 | `browser_download::pending_browser_download` | `已实现` | `bridge.rs` 待确认批次卡片展示文件名与来源主机 |
-| `browser_download::probe_pending_download` | `延期/精简` | 待确认批内实时 HEAD 探测暂未接入 |
+| `browser_download::probe_pending_download` | `已实现` | `bridge.rs` + `popups.rs` 独立确认弹窗按需 `探测大小`（仅返回大小/MIME/续传标志） |
 | `browser_download::resolve_browser_download` | `已实现` | `bridge.rs` 人工确认写入/拒绝（强锁本地目录、禁代理/后处理） |
 | `commands::extension_bundle` | `已实现` | `scripts/package-gpui.ps1` 同步打包 `anything-downloader-extension.zip` |
 | `commands::open_extension_dir` | `延期/精简` | 预览端随包附带扩展 zip，独立打开目录按钮延期 |
@@ -122,8 +122,8 @@
 | `browser-sniff-event` | `已实现` | `bridge.rs` 按需刷新嗅探队列（防背景风暴） |
 | `download-pending` | `已实现` | `bridge.rs` `UiTx` 异步推送待确认批次并提示状态栏 |
 | `downloads-submitted` | `已实现` | `bridge.rs` 确认写入后 `resync()` 与状态反馈 |
-| `download-dismiss` | `原生替代` | 主窗内点击拒绝直接移除批次 |
-| `progress-targets` | `原生替代` | 主窗 `detail` 索引驱动 |
+| `download-dismiss` | `已实现` | `popups.rs` 独立确认弹窗取消 / `Esc` / 关窗自动拒绝当前批次 |
+| `progress-targets` | `已实现` | `popups.rs` 独立进度弹窗 `ProgressTargets` 实时同步 |
 | `completed-files-changed` | `原生替代` | 列表/完成页状态驱动 |
 | `app-update-progress` | `延期/精简` | 正式安装器接入时补进度回调 |
 | `net-speed-progress` | `已实现` | `net.rs` 经 `UiTx` 推送实时测速进度 |

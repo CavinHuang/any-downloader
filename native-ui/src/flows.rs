@@ -925,6 +925,18 @@ impl MainView {
             .flex()
             .items_center()
             .gap_2()
+            .children(real.then(|| {
+                btn(
+                    "dt-popup-prog",
+                    "独立进度窗",
+                    false,
+                    dark,
+                    cx,
+                    move |s, _, cx| {
+                        s.open_progress_popup_for_idx(idx, cx);
+                    },
+                )
+            }))
             .child(btn(
                 "dt-to-prog",
                 if item.status == 4 {

@@ -28,7 +28,7 @@ impl Palette {
                 header: 0x121822,
                 border: 0x263143,
                 fg: 0xe6edf6,
-                muted: 0x8a99b0,
+                muted: 0x9aa8bf,
                 track: 0x243044,
                 active_bar: 0x3b82f6,
                 done_bar: 0x22c55e,
@@ -90,6 +90,7 @@ struct MainView {
     desktop: desktop::State,
     ops: ops::State,
     bridge: bridge::State,
+    popups: popups::State,
     bench: Option<BenchState>,
     tasks: Vec<Item>,
     matched: Vec<usize>,
@@ -333,6 +334,7 @@ impl MainView {
             desktop: desktop::State::new(window, cx),
             ops: ops::State::new(window, cx),
             bridge: bridge::State::new(window, cx),
+            popups: popups::State::new(window.window_handle()),
             bench,
             tasks,
             matched: Vec::new(),
@@ -383,9 +385,11 @@ impl MainView {
                     if this
                         .update_in(cx, |s, w, cx| {
                             if desktop::is_window_hidden(w) {
-                                if tick.is_multiple_of(10) {
-                                    s.poll(cx);
+                                if !s.replies.is_empty() {
                                     s.drain_ui(w, cx);
+                                }
+                                if s.popups.has_progress() || tick.is_multiple_of(10) {
+                                    s.poll(cx);
                                 }
                                 if tick.is_multiple_of(2) {
                                     s.desktop_tick(w, cx);
@@ -537,14 +541,19 @@ impl MainView {
     }
 
     fn poll(&mut self, cx: &mut Context<Self>) {
-        let Some(service) = &self.service else {
-            return;
+        let (changed, notice, created, started) = {
+            let Some(service) = &self.service else {
+                return;
+            };
+            let (changed, notice, created) = service.drain();
+            let started = service.drain_started();
+            (changed, notice, created, started)
         };
-        let (changed, notice, created) = service.drain();
-        if changed.is_empty() && notice.is_none() && created.is_none() {
+        if changed.is_empty() && notice.is_none() && created.is_none() && started.is_empty() {
             return;
         }
         let mut need_refresh = false;
+        let had_changes = !changed.is_empty();
         for rec in changed {
             let item = Item {
                 name: rec.name.clone(),
@@ -582,6 +591,18 @@ impl MainView {
             if let Some(pos) = self.matched.iter().position(|&i| i == idx) {
                 self.scroll.scroll_to_item(pos, ScrollStrategy::Top);
             }
+        }
+        if !started.is_empty() {
+            for (task_id, label) in started {
+                self.popups
+                    .targets
+                    .track(&task_id, &label, !self.popups.has_progress());
+            }
+            if self.popups.auto_progress {
+                self.open_or_sync_progress_popup(cx, true);
+            }
+        } else if had_changes && self.popups.has_progress() {
+            self.sync_progress_popup(cx);
         }
         if let Some(msg) = notice {
             self.notice = msg;
@@ -679,6 +700,7 @@ impl MainView {
         };
         Theme::change(mode, Some(window), cx);
         sync_titlebar_theme(window, dark);
+        self.popups.sync_theme(dark, cx);
         cx.notify();
     }
 }

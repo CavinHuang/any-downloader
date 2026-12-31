@@ -83,6 +83,7 @@ struct Loaded {
     preserve_mtime: bool,
     dark: Option<bool>,
     compact: Option<bool>,
+    popup_progress: Option<bool>,
     had_err: bool,
 }
 
@@ -199,6 +200,8 @@ impl MainView {
                     .unwrap_or(true);
             let dark = parse_on_off(get_key(&engine, "gpui_dark", &mut had_err).await);
             let compact = parse_on_off(get_key(&engine, "gpui_compact", &mut had_err).await);
+            let popup_progress =
+                parse_on_off(get_key(&engine, "gpui_popup_progress", &mut had_err).await);
             let data = Loaded {
                 dir,
                 limit,
@@ -215,6 +218,7 @@ impl MainView {
                 preserve_mtime,
                 dark,
                 compact,
+                popup_progress,
                 had_err,
             };
             ui.post(move |s, w, cx| {
@@ -244,6 +248,9 @@ impl MainView {
                 }
                 if let Some(c) = data.compact {
                     s.compact = c;
+                }
+                if let Some(pp) = data.popup_progress {
+                    s.popups.auto_progress = pp;
                 }
                 if data.had_err {
                     s.set_status("部分设置读取失败，已使用默认值");
@@ -289,7 +296,7 @@ impl MainView {
         };
         let limit = self.limit.clamp(1, 16);
         let segments = self.segments.clamp(1, 32);
-        let pairs: [(&str, String); 15] = [
+        let pairs: [(&str, String); 16] = [
             ("default_dir", dir.clone()),
             ("max_concurrent", limit.to_string()),
             ("segments", segments.to_string()),
@@ -317,6 +324,10 @@ impl MainView {
             ),
             ("gpui_dark", on_off(self.dark).to_string()),
             ("gpui_compact", on_off(self.compact).to_string()),
+            (
+                "gpui_popup_progress",
+                on_off(self.popups.auto_progress).to_string(),
+            ),
         ];
         self.prefs.saving = true;
         self.prefs.status = "正在保存设置...".into();

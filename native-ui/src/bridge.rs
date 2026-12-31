@@ -65,7 +65,7 @@ fn parse_http_url(raw: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-fn validate_safe_filename(raw: &str) -> Result<String, String> {
+pub(crate) fn validate_safe_filename(raw: &str) -> Result<String, String> {
     let name = raw.trim();
     let bad_char = |c: char| matches!(c, '/' | '\\' | ':' | '\0') || c.is_control();
     if name.is_empty()
@@ -381,6 +381,18 @@ impl MainView {
                     .child("暂无待确认批次；扩展推送任务前须在此核对文件名与来源主机。"),
             );
         }
+        if !self.bridge.pending.is_empty() {
+            card = card.child(line().child(btn(
+                "ext-open-confirm",
+                "打开确认弹窗",
+                true,
+                self.dark,
+                cx,
+                |s, _, cx| {
+                    s.open_confirm_popup(cx);
+                },
+            )));
+        }
         for batch in &self.bridge.pending {
             let bid = batch.id;
             let tag = if batch.queue { " · 队列" } else { "" };
@@ -531,7 +543,7 @@ impl MainView {
                     return Err("扩展桥接已停止".to_string());
                 }
                 let pending = validate_batch(batch)?;
-                ui_confirm.post(move |s, _, _| {
+                ui_confirm.post(move |s, _, cx| {
                     if s.bridge.epoch != epoch || s.bridge.server.is_none() {
                         return;
                     }
@@ -540,6 +552,7 @@ impl MainView {
                     }
                     s.bridge.pending.push(pending);
                     s.notice = "收到新的扩展写入请求，请确认".into();
+                    s.open_confirm_popup(cx);
                 });
                 Ok(())
             });
@@ -668,41 +681,146 @@ impl MainView {
         }
     }
 
-    fn confirm_batch(&mut self, id: u64, cx: &mut Context<Self>) {
-        let raw_dir = self.dir.read(cx).value().to_string();
-        let dir = match resolve_local_dir(&raw_dir) {
-            Ok(d) => d,
-            Err(msg) => {
-                self.notice = msg.into();
-                return;
+    pub(super) fn next_confirm_snapshot(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<popups::ConfirmSnapshot> {
+        let front = self.bridge.pending.first()?;
+        let single = front.downloads.len() + front.documents.len() == 1;
+        let can_probe = single
+            && front.documents.is_empty()
+            && front.downloads.first().is_some_and(|t| {
+                Url::parse(&t.url).is_ok_and(|u| {
+                    t.kind.unwrap_or_else(|| Engine::kind_for_url(&u)) == dl_model::TaskKind::Http
+                })
+            });
+        let can_defer = front.documents.is_empty();
+        let (source_url, initial_name) = if single {
+            if let Some(t) = front.downloads.first() {
+                (t.url.clone(), t.filename.clone().unwrap_or_default())
+            } else if let Some(d) = front.documents.first() {
+                (d.source_url.clone().unwrap_or_default(), d.filename.clone())
+            } else {
+                (String::new(), String::new())
             }
+        } else {
+            (String::new(), String::new())
         };
+        let raw_dir = self.dir.read(cx).value().to_string();
+        let initial_dir = resolve_local_dir(&raw_dir)
+            .unwrap_or_else(|_| service::downloads().to_string_lossy().into_owned());
+        Some(popups::ConfirmSnapshot {
+            id: front.id,
+            queue_len: self.bridge.pending.len(),
+            single,
+            can_probe,
+            can_defer,
+            previews: front.previews.clone(),
+            source_url,
+            initial_name,
+            initial_dir,
+        })
+    }
+
+    pub(super) fn probe_pending_batch(&mut self, id: u64) -> bool {
+        let Some(batch) = self.bridge.pending.iter().find(|b| b.id == id) else {
+            return false;
+        };
+        let Some(item) = (batch.downloads.len() == 1 && batch.documents.is_empty())
+            .then(|| batch.downloads.first())
+            .flatten()
+        else {
+            return false;
+        };
+        let url = item.url.clone();
+        let headers = item
+            .headers
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(k, v)| (k.to_ascii_lowercase(), v))
+            .collect();
+        self.job(move |engine, ui| async move {
+            let res = async {
+                let proxy = engine.effective_proxy().await.map_err(|e| e.to_string())?;
+                let client =
+                    dl_net::client::build_client(proxy.as_deref()).map_err(|e| e.to_string())?;
+                let info = dl_net::probe::probe(&client, &url, &headers)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok::<popups::ProbeInfo, String>(popups::ProbeInfo {
+                    filename: info.filename,
+                    total_bytes: info.total_bytes,
+                    mime: info.mime,
+                    segmented: info.segmented,
+                })
+            }
+            .await;
+            ui.post(move |s, _, cx| {
+                s.deliver_confirm_probe(id, res, cx);
+            });
+        })
+    }
+
+    pub(super) fn submit_pending_batch(
+        &mut self,
+        id: u64,
+        dir: String,
+        single_filename: Option<String>,
+        later: bool,
+        _cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let Some(pos) = self.bridge.pending.iter().position(|b| b.id == id) else {
-            return;
+            return Err("该下载批次已处理".to_string());
         };
         let mut batch = self.bridge.pending.remove(pos);
+        if later && !batch.documents.is_empty() {
+            self.bridge
+                .pending
+                .insert(pos.min(self.bridge.pending.len()), batch);
+            return Err("文档条目需立即保存".to_string());
+        }
+        let single = batch.downloads.len() + batch.documents.len() == 1;
         for task in &mut batch.downloads {
             task.dir = Some(dir.clone());
             task.postprocess = None;
             task.proxy = None;
+            if single && let Some(name) = &single_filename {
+                task.filename = Some(name.clone());
+            }
         }
         for doc in &mut batch.documents {
             doc.dir = Some(dir.clone());
+            if single && let Some(name) = &single_filename {
+                doc.filename = name.clone();
+            }
         }
         let slot = Arc::new(Mutex::new(Some(batch)));
         let slot_bg = slot.clone();
         let epoch = self.bridge.epoch;
-        if !self.job(move |engine, ui| async move {
+        let queued = self.job(move |engine, ui| async move {
             let Some(batch) = slot_bg.lock().unwrap_or_else(|e| e.into_inner()).take() else {
                 return;
             };
             let (mut ok, mut fail) = (0usize, 0usize);
             for task in batch.downloads {
-                if engine.create_task(task).await.is_ok() {
+                let res = if later {
+                    engine.create_paused_task(task).await
+                } else {
+                    match engine.create_task(task).await {
+                        Ok(created) if !single || batch.queue => Ok(created),
+                        Ok(created) => engine.start(&created.id).await,
+                        Err(e) => Err(e),
+                    }
+                };
+                if res.is_ok() {
                     ok += 1;
                 } else {
                     fail += 1;
                 }
+            }
+            if !single && !batch.queue && !later && ok > 0 {
+                let _ = engine.start_queue().await;
             }
             for doc in batch.documents {
                 if engine.create_content_task(doc).await.is_ok() {
@@ -717,23 +835,43 @@ impl MainView {
                 }
                 if s.bridge.epoch == epoch {
                     s.notice = if fail == 0 {
-                        format!("已确认并写入 {ok} 项任务")
+                        if later {
+                            format!("已保存 {ok} 项暂停任务")
+                        } else {
+                            format!("已确认并写入 {ok} 项任务")
+                        }
                     } else {
                         format!("已写入 {ok} 项，失败 {fail} 项")
                     };
                 }
             });
-        }) {
+        });
+        if !queued {
             if let Some(restored) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 self.bridge
                     .pending
                     .insert(pos.min(self.bridge.pending.len()), restored);
             }
-            self.notice = "后台任务繁忙，请稍后再确认".into();
+            return Err("后台任务繁忙，请稍后再确认".to_string());
+        }
+        Ok(())
+    }
+
+    fn confirm_batch(&mut self, id: u64, cx: &mut Context<Self>) {
+        let raw_dir = self.dir.read(cx).value().to_string();
+        let dir = match resolve_local_dir(&raw_dir) {
+            Ok(d) => d,
+            Err(msg) => {
+                self.notice = msg.into();
+                return;
+            }
+        };
+        if let Err(err) = self.submit_pending_batch(id, dir, None, false, cx) {
+            self.notice = err;
         }
     }
 
-    fn reject_batch(&mut self, id: u64) {
+    pub(super) fn reject_batch(&mut self, id: u64) {
         if let Some(pos) = self.bridge.pending.iter().position(|b| b.id == id) {
             self.bridge.pending.remove(pos);
             self.notice = "已拒绝扩展写入请求".into();

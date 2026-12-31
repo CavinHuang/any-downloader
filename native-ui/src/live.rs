@@ -113,6 +113,7 @@ impl MainView {
             self.selected.clear();
             self.confirm = None;
             self.detail = None;
+            self.popups.targets.remove(id);
             self.refresh();
         } else {
             self.index.remove(id);

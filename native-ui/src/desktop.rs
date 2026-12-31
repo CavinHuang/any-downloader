@@ -191,6 +191,25 @@ impl MainView {
                     self.dark,
                     cx,
                     |s, _w, cx| s.poll_clipboard(cx, true),
+                ))
+                .child(btn(
+                    "desktop-popup-progress",
+                    if self.popups.auto_progress {
+                        "独立进度弹窗：已开启"
+                    } else {
+                        "独立进度弹窗：未开启"
+                    },
+                    self.popups.auto_progress,
+                    self.dark,
+                    cx,
+                    |s, _w, _cx| {
+                        s.popups.auto_progress = !s.popups.auto_progress;
+                        s.desktop.status_msg = if s.popups.auto_progress {
+                            "已开启独立进度弹窗（点击“保存并应用”持久化）".into()
+                        } else {
+                            "已关闭自动弹出独立进度窗（点击“保存并应用”持久化）".into()
+                        };
+                    },
                 )),
         );
 
@@ -403,6 +422,10 @@ fn clip_preview(raw: &str) -> String {
     } else {
         head
     }
+}
+
+pub(super) fn show_window_raw(w: &Window) -> bool {
+    platform::show_window(w)
 }
 
 pub(super) fn is_window_hidden(w: &Window) -> bool {

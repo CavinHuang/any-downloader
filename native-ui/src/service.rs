@@ -39,6 +39,13 @@ pub enum Action {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SegSnap {
+    pub start: u64,
+    pub end: u64,
+    pub written: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct Record {
     pub id: String,
@@ -53,6 +60,7 @@ pub struct Record {
     pub bps: u64,
     pub priority: i32,
     pub error: String,
+    pub segments: Vec<SegSnap>,
 }
 
 pub fn root() -> PathBuf {
@@ -76,6 +84,7 @@ struct SharedState {
     pending: HashMap<String, Record>,
     pending_order: Vec<String>,
     known: HashMap<String, Record>,
+    started: Vec<(String, String)>,
     notice: Option<String>,
     last_created_id: Option<String>,
 }
@@ -86,8 +95,17 @@ impl SharedState {
             pending: HashMap::new(),
             pending_order: Vec::new(),
             known: HashMap::new(),
+            started: Vec::new(),
             notice: None,
             last_created_id: None,
+        }
+    }
+
+    fn push_started(&mut self, task_id: String, label: String) {
+        if let Some(slot) = self.started.iter_mut().find(|(id, _)| id == &task_id) {
+            slot.1 = label;
+        } else {
+            self.started.push((task_id, label));
         }
     }
 
@@ -98,12 +116,36 @@ impl SharedState {
         self.pending.insert(record.id.clone(), record);
     }
 
-    fn upsert_authoritative(&mut self, record: Record) {
+    fn upsert_authoritative(&mut self, mut record: Record) {
+        if let Some(prev) = self.known.get(&record.id) {
+            if record.status == STATUS_RUNNING && record.segments.is_empty() {
+                record.segments = prev.segments.clone();
+            } else if record.status == STATUS_DONE && !prev.segments.is_empty() {
+                record.segments = prev
+                    .segments
+                    .iter()
+                    .map(|s| SegSnap {
+                        start: s.start,
+                        end: s.end,
+                        written: s.end.saturating_sub(s.start),
+                    })
+                    .collect();
+            } else if matches!(record.status, STATUS_QUEUED | STATUS_CANCELED) {
+                record.segments.clear();
+            }
+        }
         self.known.insert(record.id.clone(), record.clone());
         self.upsert_pending(record);
     }
 
-    fn apply_progress(&mut self, task_id: &str, downloaded: u64, total: Option<u64>, bps: u64) {
+    fn apply_progress(
+        &mut self,
+        task_id: &str,
+        downloaded: u64,
+        total: Option<u64>,
+        bps: u64,
+        segments: Option<Vec<SegSnap>>,
+    ) {
         if self
             .pending
             .get(task_id)
@@ -125,6 +167,9 @@ impl SharedState {
                 rec.total = Some(t);
             }
             rec.bps = bps;
+            if let Some(segs) = segments {
+                rec.segments = segs;
+            }
             rec.percent = calc_percent(rec.downloaded, rec.total, false);
             rec.clone()
         };
@@ -226,6 +271,11 @@ impl Service {
         let notice = state.notice.take();
         let last_created = state.last_created_id.take();
         (records, notice, last_created)
+    }
+
+    pub fn drain_started(&self) -> Vec<(String, String)> {
+        let mut state = lock_unpoisoned(&self.shared);
+        std::mem::take(&mut state.started)
     }
 }
 
@@ -408,7 +458,7 @@ async fn handle_event(
             downloaded,
             total,
             bps,
-            ..
+            segments,
         } => {
             let is_progress_valid = task_statuses
                 .get(&task_id)
@@ -416,8 +466,17 @@ async fn handle_event(
             if !is_progress_valid {
                 return;
             }
+            let segs = segments.map(|v| {
+                v.into_iter()
+                    .map(|s| SegSnap {
+                        start: s.start,
+                        end: s.end,
+                        written: s.written,
+                    })
+                    .collect()
+            });
             let mut state = lock_unpoisoned(shared);
-            state.apply_progress(&task_id, downloaded, total, bps);
+            state.apply_progress(&task_id, downloaded, total, bps, segs);
         }
         EngineEvent::StateChanged { task_id, status } => {
             refresh_task_with_fallback(engine, &task_id, Some(status), shared, task_statuses).await;
@@ -432,7 +491,11 @@ async fn handle_event(
             )
             .await;
         }
-        EngineEvent::Started { task_id, .. } => {
+        EngineEvent::Started { task_id, label } => {
+            {
+                let mut state = lock_unpoisoned(shared);
+                state.push_started(task_id.clone(), label);
+            }
             refresh_task_with_fallback(engine, &task_id, None, shared, task_statuses).await;
         }
     }
@@ -850,6 +913,7 @@ fn task_to_record(task: &Task, prev: Option<&Record>, prev_status: Option<&TaskS
         bps,
         priority: task.priority,
         error,
+        segments: Vec::new(),
     }
 }
 
