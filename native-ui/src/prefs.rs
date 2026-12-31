@@ -1,6 +1,5 @@
 use super::*;
 use std::path::Path;
-use std::time::Duration;
 
 const TABS: [(&str, &str); 5] = [
     ("prefs-tab-common", "常规"),
@@ -362,7 +361,7 @@ impl MainView {
         self.prefs.latest = "正在检查最新稳定版本...".into();
         let queued = self.job(move |engine, ui| async move {
             let proxy = engine.effective_proxy().await.ok().flatten();
-            let msg = fetch_latest_release(proxy.as_deref()).await;
+            let msg = updater::check_latest_release(proxy.as_deref()).await;
             ui.post(move |s, _w, _cx| {
                 s.prefs.checking = false;
                 s.prefs.latest = msg;
@@ -516,20 +515,40 @@ impl MainView {
                 },
             ));
         }
-        panel(p)
+        let is_custom = self.prefs.proxy_mode == "custom";
+        let mut input_wrap = div().w_full().min_w_0().child(Input::new(&self.proxy));
+        if !is_custom {
+            input_wrap = input_wrap.opacity(0.65);
+        }
+        let mut card = panel(p)
             .child(lbl("代理模式", p.muted))
             .child(modes)
             .child(lbl(
                 "代理地址（仅“自定义”模式生效；支持 http/https/socks5/socks5h，禁止含账号密码）",
                 p.muted,
             ))
-            .child(Input::new(&self.proxy))
+            .child(input_wrap);
+        if !is_custom {
+            card = card.child(lbl(
+                "当前模式下无需填写代理地址，切换为“自定义”后生效",
+                p.muted,
+            ));
+        }
+        card
     }
 
     fn media_tab(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let cur_q = self
+            .prefs
+            .quality
+            .read(cx)
+            .value()
+            .trim()
+            .to_ascii_lowercase();
         let mut qrow = line();
         for (id, name, val) in QUALITIES {
-            qrow = qrow.child(btn(id, name, false, self.dark, cx, move |s, w, cx| {
+            let active = cur_q == val || (val == "best" && cur_q.is_empty());
+            qrow = qrow.child(btn(id, name, active, self.dark, cx, move |s, w, cx| {
                 s.prefs
                     .quality
                     .update(cx, |i, cx| i.set_value(val.to_string(), w, cx));
@@ -876,51 +895,6 @@ async fn get_key(engine: &Engine, key: &str, had_err: &mut bool) -> Option<Strin
             *had_err = true;
             None
         }
-    }
-}
-
-async fn fetch_latest_release(proxy: Option<&str>) -> String {
-    let Ok(builder) = dl_net::apply_proxy(
-        reqwest::Client::builder()
-            .user_agent("any-downloader")
-            .timeout(Duration::from_secs(10)),
-        proxy,
-    ) else {
-        return "检查失败：代理配置无效".into();
-    };
-    let Ok(client) = builder.build() else {
-        return "检查失败：无法初始化网络客户端".into();
-    };
-    let Ok(resp) = client
-        .get("https://api.github.com/repos/CavinHuang/any-downloader/releases/latest")
-        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-        .send()
-        .await
-    else {
-        return "检查失败：无法连接 GitHub API".into();
-    };
-    if !resp.status().is_success() {
-        return format!("检查失败：GitHub API 返回 HTTP {}", resp.status().as_u16());
-    }
-    let Ok(body) = resp.json::<serde_json::Value>().await else {
-        return "检查失败：响应数据解析失败".into();
-    };
-    let draft = body
-        .get("draft")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    let pre = body
-        .get("prerelease")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    match body
-        .get("tag_name")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(tag) if !draft && !pre => format!("最新稳定版本：{tag}"),
-        _ => "未找到稳定版本发布信息".into(),
     }
 }
 

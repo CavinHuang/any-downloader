@@ -150,6 +150,7 @@ pub(super) fn page_frame(
         .min_h_0()
         .overflow_y_scroll()
         .p_4()
+        .pb_6()
         .gap_3();
     div()
         .flex()

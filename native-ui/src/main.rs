@@ -9,6 +9,7 @@ mod migrate;
 mod net;
 mod ops;
 mod prefs;
+mod updater;
 use dl_engine::Engine;
 use live::{UiTx, UiUpdate, line, live_page, panel};
 #[cfg(test)]
@@ -180,7 +181,130 @@ fn report_startup_error(reason: &str, log_path: &Path) {
     );
 }
 
+fn handle_cli_maintenance() -> Option<i32> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        return None;
+    }
+    if args.iter().any(|a| a == "--version") {
+        println!("anything-native-preview {}", env!("CARGO_PKG_VERSION"));
+        return Some(0);
+    }
+    let find_flag = |name: &str| -> Option<PathBuf> {
+        let mut iter = args.iter();
+        while let Some(arg) = iter.next() {
+            if arg == name {
+                return iter.next().map(PathBuf::from);
+            }
+            if let Some(rest) = arg.strip_prefix(name).and_then(|s| s.strip_prefix('=')) {
+                return Some(PathBuf::from(rest));
+            }
+        }
+        None
+    };
+    let migrate_src = find_flag("--migrate-from");
+    let rollback_src = find_flag("--rollback-from");
+    if migrate_src.is_none() && rollback_src.is_none() {
+        return None;
+    }
+    let root = service::root();
+    if let Err(err) = fs::create_dir_all(&root) {
+        eprintln!("无法创建数据目录：{err}");
+        return Some(1);
+    }
+    let lock_path = root.join(".lock");
+    let lock_file = match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+    {
+        Ok(f) => f,
+        Err(err) => {
+            eprintln!("无法打开实例锁文件：{err}");
+            return Some(1);
+        }
+    };
+    match lock_file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            eprintln!(
+                "另一个实例正在占用 {}，请先退出后再执行迁移或回退",
+                root.display()
+            );
+            return Some(2);
+        }
+        Err(std::fs::TryLockError::Error(err)) => {
+            eprintln!("无法锁定数据目录：{err}");
+            return Some(1);
+        }
+    }
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("无法初始化运行时：{err}");
+            return Some(1);
+        }
+    };
+    let code = if let Some(src) = migrate_src {
+        match rt.block_on(migrate::migrate_sqlite_with_backup(&src, &root)) {
+            Ok(report) => {
+                println!(
+                    "migrated_tasks={} backup={}",
+                    report.migrated_tasks,
+                    report
+                        .backup_path
+                        .as_deref()
+                        .map_or("none".to_string(), |p| p.display().to_string())
+                );
+                0
+            }
+            Err(err) => {
+                eprintln!("迁移失败：{err}");
+                1
+            }
+        }
+    } else if let Some(backup) = rollback_src {
+        match migrate::rollback_migration(&backup, &root) {
+            Ok(()) => {
+                match rt.block_on(async {
+                    let eng = Engine::open(&root.join("tasks.sqlite"))
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let n = eng.list_tasks(None).await.map_err(|e| e.to_string())?.len();
+                    Ok::<usize, String>(n)
+                }) {
+                    Ok(n) => {
+                        println!("rollback_ok tasks={n}");
+                        0
+                    }
+                    Err(err) => {
+                        eprintln!("回退后校验失败：{err}");
+                        1
+                    }
+                }
+            }
+            Err(err) => {
+                eprintln!("回退失败：{err}");
+                1
+            }
+        }
+    } else {
+        0
+    };
+    drop(rt);
+    drop(lock_file);
+    Some(code)
+}
+
 fn main() {
+    if let Some(code) = handle_cli_maintenance() {
+        std::process::exit(code);
+    }
     let cfg = parse_args();
     let log_path = make_log_path();
     append_log(

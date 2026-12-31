@@ -1,6 +1,6 @@
-# Anything Downloader · GPUI 全功能预览
+# Anything Downloader · GPUI 预览版 (`v0.9.0-preview.1`)
 
-Windows x64 解压后直接运行 `anything-native-preview.exe`。默认模式连接真实 Rust 下载引擎与独立 SQLite 任务库，不会覆盖已安装的正式版数据或配置。请避免同时向同一目录下载同名文件。
+Windows x64 解压后直接运行 `anything-native-preview.exe`（已嵌入应用图标与 Windows 版本信息 `0.9.0-preview.1`）。默认模式连接真实 Rust 下载引擎与独立 SQLite 任务库，不会覆盖已安装的正式版 `v0.8.3` 数据、配置或注册表项。请避免同时向同一目录下载同名文件。
 
 ## 已接入能力
 
@@ -11,7 +11,13 @@ Windows x64 解压后直接运行 `anything-native-preview.exe`。默认模式�
 - **设置中心**：默认目录、并发数、分片数、全局限速、代理模式（系统/直连/自定义，禁用凭证）、媒体工具与画质、冲突策略、保留修改时间、主题与紧凑布局均持久化至独立 SQLite 并实时作用于引擎；Windows 下提供原生目录与可执行文件选择器（`浏览...`）；高级页提供不含敏感头的 JSON 任务导出/导入（导入默认暂停态）；关于页支持按代理设置手动检查 GitHub 最新稳定版本。
 - **浏览器扩展 HTTP 桥接**：默认关闭，按需在 `127.0.0.1:14371` 启动并生成随机 UUID 配对令牌；扩展弹窗（`extension/popup.html`）已提供配对令牌保存/清除入口；所有扩展写入批次均须在桌面端人工确认，强制落盘到本地绝对目录并拒绝自定义代理与后处理指令。
 - **Windows 桌面集成（全部可选）**：系统托盘、关闭时隐藏到托盘、开机自启（独立键 `HKCU\...\Run\AnythingGPUIpreview`）、剪贴板链接建议（仅提示不自动下载）、隐藏/最小化窗口自动降频（轮询降至 1 Hz、托盘保持 5 Hz）。
-- **迁移与回退基础**：`src/migrate.rs` 已实现 v0.8.x SQLite 只读拷贝校验、备份迁移与回退辅助函数（已通过单元测试与端到端回退验证，暂未开放 GUI 一键迁库按钮以防误操作）。
+- **迁移、回退与更新校验**：`src/migrate.rs` 已通过 CLI 暴露安全备份迁移与回退（`--migrate-from`、`--rollback-from`，数据目录被占用时返回退出码 `2` 并拒绝修改）；`src/updater.rs` 已集成基于官方公钥的 minisign 验签、版本绑定与暂存清理（关于页当前仅提供只读手动检查最新正式版）。完整 63 项命令 / 10 项事件 / 8 项插件对账与迁移手册见 [发布候选检查表](../docs/gpui/release-checklist.md)。
+
+## 命令行维护参数
+
+- `--version`：打印 `anything-native-preview 0.9.0-preview.1` 并退出。
+- `--migrate-from <SOURCE_DB>`：先退出所有实例，从 `v0.8.x` SQLite 数据库只读拷贝校验并迁移到当前 `ANYTHING_GPUI_ROOT`（或默认预览目录），迁移前自动备份旧预览库至 `backups/`；若目录锁被占用则返回退出码 `2`。
+- `--rollback-from <BACKUP_DB>`：先退出所有实例，从指定备份恢复 `tasks.sqlite` 并校验可读取任务数。
 
 ## 数据隔离与演示模式
 
@@ -22,12 +28,14 @@ Windows x64 解压后直接运行 `anything-native-preview.exe`。默认模式�
 
 ## 尚待完成
 
-- 安装包制作、签名与自动更新切换流程尚未集成（正式版 `v0.8.x` 保持不变）。
-- 尚未完成 macOS / Linux 实机验证、多显示器/跨 DPI（100%–200%）及中文输入法动态验收。
-- 同口径 Tauri `dl-app.exe` 桌面端对比、60 s 长跑与 ETW/GPU 呈现时间戳尚待补齐。
-- 本轮复审残留的轻微排版建议（标点半/全角统一、高级页留白与代理非自定义态置灰等）将在后续打磨批次处理。
+- 正式安装包（NSIS/DMG/AppImage）、代码签名/公证与生产 minisign 自动更新发布链路尚未接入（正式版 `v0.8.3` 保持不变）。
+- 尚未完成 macOS / Linux 实机验证、多显示器/跨 DPI（100%–200%）及微软拼音 IME 候选窗动态验收。
+- 同口径 Tauri `dl-app.exe` 桌面端对比（需先隔离 `nm::ensure_registered()`）、60 s 长跑与 ETW/GPU 呈现时间戳尚待补齐。
+- 末轮独立 UI 复核记录了 2 项轻微视觉跟进项：设置“高级”页卡片底边贴近状态栏、`860×540` 最小窗口左侧栏滚动可发现性提示；其余轻微建议（代理非自定义态浅灰底色、重复实例提示圆点改琥珀色）见 [迁移记录](../docs/gpui/status.md)。
 
-## 从源码构建
+## 打包与源码构建
+
+在仓库根目录执行 `pwsh -File scripts/package-gpui.ps1`（已构建时可加 `-SkipBuild`）可在 `.smoke/dist/` 生成便携包、扩展包、`SHA256SUMS.txt` 与预览清单 `gpui-preview-manifest.json`。
 
 在 `native-ui` 目录使用 Rust 1.100.1 和 Windows MSVC 工具链（独立 `Cargo.lock` 仅用于该目录）：
 

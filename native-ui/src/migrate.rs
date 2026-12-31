@@ -8,7 +8,6 @@ use url::Url;
 
 const MAX_IMPORT_BYTES: u64 = 16 * 1024 * 1024;
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct MigrationReport {
     pub backup_path: Option<PathBuf>,
     pub migrated_tasks: usize,
@@ -149,7 +148,6 @@ pub(crate) async fn import_tasks_json(
     Ok((imported, skipped))
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn migrate_sqlite_with_backup(
     source_db: &Path,
     preview_root: &Path,
@@ -230,7 +228,6 @@ pub(crate) async fn migrate_sqlite_with_backup(
     })
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn rollback_migration(backup_db: &Path, preview_root: &Path) -> Result<(), String> {
     if !backup_db.is_file() {
         return Err("备份文件不存在，无法回退".into());

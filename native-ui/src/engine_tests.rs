@@ -892,3 +892,54 @@ fn export_import_json_and_v08_db_migration_with_rollback() {
         assert_eq!(src_check.list_tasks(None).await.unwrap().len(), 2);
     });
 }
+
+#[test]
+fn updater_staging_download_verifies_and_cleans_up_on_corruption() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    const TEST_PUBKEY_TEXT: &str = "untrusted comment: minisign public key E7620F1842B4E81F\nRWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+    const TEST_SIG_TEXT: &str = "untrusted comment: signature from minisign secret key\nRUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7bNJJylDOocrCo8KLzZwo=\ntrusted comment: timestamp:1556193335\tfile:test\ny/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+bHwhEBg==";
+
+    let temp = tempfile::tempdir().unwrap();
+    let staging_root = temp.path().join("staging");
+    let mut map = std::collections::HashMap::new();
+    map.insert("/valid".to_string(), b"test".to_vec());
+    map.insert("/corrupt".to_string(), b"Test".to_vec());
+    let server = Server::start(Source::mem_map(map), Options::default()).unwrap();
+    let pk_b64 = STANDARD.encode(TEST_PUBKEY_TEXT);
+    let sig_b64 = STANDARD.encode(TEST_SIG_TEXT);
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let engine = Engine::open(&temp.path().join("upd.sqlite")).await.unwrap();
+        let valid_path = crate::updater::download_and_verify_staging(
+            &engine,
+            &format!("http://{}/valid", server.addr),
+            &pk_b64,
+            &sig_b64,
+            None,
+            &staging_root,
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(&valid_path).unwrap(), b"test");
+        let _ = std::fs::remove_dir_all(valid_path.parent().unwrap());
+
+        let err = crate::updater::download_and_verify_staging(
+            &engine,
+            &format!("http://{}/corrupt", server.addr),
+            &pk_b64,
+            &sig_b64,
+            None,
+            &staging_root,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("签名"), "{err}");
+        let leftover = std::fs::read_dir(&staging_root)
+            .map(|it| it.count())
+            .unwrap_or(0);
+        assert_eq!(leftover, 0, "corrupted staging dir must be cleaned up");
+    });
+    server.stop();
+}

@@ -1,0 +1,186 @@
+# Anything Downloader v0.9.0-preview.1 发布候选检查表（D09）
+
+> 本文件汇总 `docs/gpui/inventory.md` 中全部 **63 项命令**、**10 项事件** 与 **8 项 Tauri 插件**在 GPUI 预览端的对账状态，并提供 `v0.8.3` → `v0.9.0` 迁移/回退手册与正式切换门槛。
+> **状态声明**：当前仍为独立预览渠道（`gpui-preview`），**未替换**正式版 `v0.8.3`，**未推送**或发布任何线上版本。
+
+状态图例：
+- `已实现`：已在 `native-ui/` 中接入真实引擎并有测试或冒烟证据。
+- `原生替代`：已由 GPUI / OS 原生 API / 独立 Rust crate 替代 Tauri 实现。
+- `延期/精简`：暂未独立实现（如多窗口形态合并至主窗、高级远程服务等），不影响核心下载闭环。
+- `跨平台待验`：Windows 已有代码或验证，macOS arm64 / Linux x64 尚需原生实机验证。
+
+---
+
+## 1. 63 项命令对账清单
+
+### 1.1 任务查询、生命周期与任务编辑（14 项）
+
+| 原命令 | GPUI 状态 | 对应实现 / 说明 |
+|---|---|---|
+| `commands::list_tasks` | `已实现` | `service.rs` 快照拉取 + `list.rs` 万条虚拟列表 |
+| `commands::tasks_updated_since` | `已实现` | `service.rs` 增量事件队列 + `Action::Resync` 滞后重同步 |
+| `commands::get_task` | `已实现` | `service.rs` / `flows.rs` 详情视图 |
+| `commands::add_task` | `已实现` | `flows.rs` 批量添加、去重、校验与 `Action::Add` |
+| `commands::remove_task` | `已实现` | `ops.rs` 空闲态确认移除（仅清临时残留，保留成品） |
+| `commands::retry_task` | `已实现` | `service.rs` `Action::Control` 失败/取消重试 |
+| `commands::start_download` | `已实现` | `service.rs` `Action::Control` 启动/恢复 |
+| `commands::pause_task` | `已实现` | `service.rs` `Action::Control` 暂停并保留断点 |
+| `commands::move_to_queue` | `已实现` | `flows.rs` / `engine.rs` 队列状态与重排 |
+| `commands::cancel_task` | `已实现` | `list.rs` / `flows.rs` 取消确认与状态落库 |
+| `commands::set_priority` | `已实现` | `ops.rs` 高/普/低优先级按钮与当前项高亮 |
+| `commands::rename_task` | `已实现` | `ops.rs` 暂停态重命名 + 防串任务检查 |
+| `commands::update_task_url` | `已实现` | `ops.rs` 暂停态更新直链 + 防串任务检查 |
+| `commands::compute_task_checksum` | `已实现` | `ops.rs` 完成后异步 SHA-256 计算与复制 |
+
+### 1.2 队列调度、并发控制与导入导出（8 项）
+
+| 原命令 | GPUI 状态 | 对应实现 / 说明 |
+|---|---|---|
+| `commands::queue_status` | `已实现` | `service.rs` 引擎队列调度与状态栏统计 |
+| `commands::start_queue` | `已实现` | `service.rs` 后台自动调度与任务控制 |
+| `commands::pause_queue` | `已实现` | `service.rs` 退出时协作暂停 `pause_all`；GUI 批量暂停 |
+| `commands::reorder_queue` | `已实现` | `ops.rs` 排队任务置顶/上移/下移/置底（拖拽排序延期） |
+| `commands::set_max_concurrent` | `已实现` | `prefs.rs` 设置页持久化并实时生效 |
+| `commands::default_download_dir` | `已实现` | `service.rs` 隔离默认目录 + `desktop.rs` 原生目录选择 |
+| `commands::export_tasks` | `已实现` | `migrate.rs` + `prefs.rs` 高级页（不含 Cookie/令牌/请求头） |
+| `commands::import_tasks` | `已实现` | `migrate.rs` + `prefs.rs` 高级页（默认暂停态导入、校验路径/协议） |
+
+### 1.3 独立进度窗与完成弹窗（7 项）
+
+| 原命令 | GPUI 状态 | 对应实现 / 说明 |
+|---|---|---|
+| `progress::show_progress` | `延期/精简` | 合并为主窗内嵌进度页（`flows.rs`），未拆独立 OS 窗 |
+| `progress::progress_targets` | `延期/精简` | 随主窗选中任务 `detail` 状态切换 |
+| `progress::progress_snapshot` | `已实现` | `service.rs` 合并快照与实时速度/字节统计 |
+| `progress::set_progress_rate` | `已实现` | `ops.rs` 下载中单任务实时限速 + `prefs.rs` 全局限速 |
+| `progress::set_progress_completion` | `延期/精简` | 关机/休眠等电源动作暂未迁移至预览端 |
+| `completed::completed_files` | `已实现` | `flows.rs` 完成页与列表完成筛选 |
+| `completed::dismiss_completed` | `延期/精简` | 合并为主窗导航返回，无独立浮窗关闭队列 |
+
+### 1.4 URL 探测、媒体/站点解析、镜像与页面嗅探（6 项）
+
+| 原命令 | GPUI 状态 | 对应实现 / 说明 |
+|---|---|---|
+| `commands::probe_url` | `已实现` | `flows.rs` 链接校验与引擎自动探测 |
+| `commands::inspect_media_url` | `已实现` | `capture.rs` yt-dlp 视频格式与播放列表探测（需本机工具） |
+| `commands::inspect_site_url` | `延期/精简` | 站点专用解析面板暂留待后续迭代（直链与 yt-dlp 已通） |
+| `commands::probe_site_mirrors` | `延期/精简` | 引擎保留多镜像能力，独立镜像测速面板延期 |
+| `commands::sniff_page_url` | `已实现` | `capture.rs` 真实网页嗅探（中文化类型/来源、携带 Referer） |
+| `commands::search_content` | `延期/精简` | 主窗搜索当前仅过滤任务名称与链接；内容全文检索延期 |
+
+### 1.5 浏览器下载确认、扩展管理与桥接通信（11 项）
+
+| 原命令 | GPUI 状态 | 对应实现 / 说明 |
+|---|---|---|
+| `browser_download::request_download` | `已实现` | `bridge.rs` 经 `dl-ipc` 确认回调入队 |
+| `browser_download::pending_browser_download` | `已实现` | `bridge.rs` 待确认批次卡片展示文件名与来源主机 |
+| `browser_download::probe_pending_download` | `延期/精简` | 待确认批内实时 HEAD 探测暂未接入 |
+| `browser_download::resolve_browser_download` | `已实现` | `bridge.rs` 人工确认写入/拒绝（强锁本地目录、禁代理/后处理） |
+| `commands::extension_bundle` | `已实现` | `scripts/package-gpui.ps1` 同步打包 `anything-downloader-extension.zip` |
+| `commands::open_extension_dir` | `延期/精简` | 预览端随包附带扩展 zip，独立打开目录按钮延期 |
+| `commands::open_extension_doc` | `延期/精简` | 暂通过文档 `docs/EXTENSION-INSTALL.md` 说明 |
+| `commands::nm_registered` | `原生替代` | Windows 预览版刻意禁用 NM 回退与全局注册，仅走 HTTP 桥 |
+| `commands::extension_bridge_status` | `已实现` | `bridge.rs` 按需启停、状态与脱敏 UUID 配对令牌 |
+| `commands::extension_bridge_clear` | `已实现` | `bridge.rs` 清空嗅探列表（空态自动隐藏按钮） |
+| `commands::extension_bridge_download` | `已实现` | `bridge.rs` 嗅探条目带白名单请求头入队 |
+
+### 1.6 设置、网络诊断、测速与远程访问（9 项）
+
+| 原命令 | GPUI 状态 | 对应实现 / 说明 |
+|---|---|---|
+| `commands::get_settings` | `已实现` | `prefs.rs` 启动异步加载全部 15 项设置 |
+| `commands::set_setting` | `已实现` | `prefs.rs` 校验并持久化至 SQLite，实时作用于引擎 |
+| `commands::get_system_proxy` | `已实现` | `net.rs` 诊断页展示脱敏系统代理状态 |
+| `commands::detect_network_ip` | `已实现` | `net.rs` 手动触发出口/直连/DNS/IPv6 与多源风险评估 |
+| `commands::test_service` | `已实现` | `net.rs` 12 项服务单项/批量检测（国内固定直连） |
+| `commands::run_speed_test` | `已实现` | `net.rs` 手动触发多线程带宽测速与实时速率反馈 |
+| `commands::cancel_speed_test` | `已实现` | `net.rs` `CancellationToken` 取消 + `Drop` 自动清理 |
+| `commands::remote_status` | `延期/精简` | `dl-remote` 远程服务控制暂未暴露至预览端（默认关闭） |
+| `commands::set_remote_enabled` | `延期/精简` | 同上 |
+
+### 1.7 本地文件/目录打开、自启动与系统更新（8 项）
+
+| 原命令 | GPUI 状态 | 对应实现 / 说明 |
+|---|---|---|
+| `commands::reveal_task` | `已实现` | `ops.rs` 打开任务所在目录（独立定位选中文件待增强） |
+| `commands::open_task` | `延期/精简` | 默认只打开所在目录避免误执行未知下载文件 |
+| `commands::open_logs_dir` | `延期/精简` | 启动日志路径在错误对话框及 README 注明 |
+| `commands::open_external_url` | `延期/精简` | 关于页仅展示仓库与手动检查结果 |
+| `commands::get_autostart` | `原生替代` / `跨平台待验` | `desktop.rs` 独立键 `AnythingGPUIpreview`（仅 Windows） |
+| `commands::set_autostart` | `原生替代` / `跨平台待验` | 同上，默认关闭、手动开启 |
+| `commands::check_app_update` | `已实现` | `updater.rs` + `prefs.rs` 关于页按代理手动查询 |
+| `commands::install_app_update` | `原生替代`（基础完成） | `updater.rs` 已完成 minisign 验签、版本绑定与暂存清理；自动覆盖安装器延期至正式渠道 |
+
+---
+
+## 2. 10 项事件对账
+
+| 原事件 | GPUI 状态 | 替代机制 |
+|---|---|---|
+| `engine-event` | `已实现` | `service.rs` 广播订阅、按 ID 合并、终态保活、100 ms / 隐藏 1 Hz 轮询 |
+| `clipboard-url` | `已实现` | `desktop.rs` 可选剪贴板建议（仅提示不自动下载） |
+| `browser-sniff-event` | `已实现` | `bridge.rs` 按需刷新嗅探队列（防背景风暴） |
+| `download-pending` | `已实现` | `bridge.rs` `UiTx` 异步推送待确认批次并提示状态栏 |
+| `downloads-submitted` | `已实现` | `bridge.rs` 确认写入后 `resync()` 与状态反馈 |
+| `download-dismiss` | `原生替代` | 主窗内点击拒绝直接移除批次 |
+| `progress-targets` | `原生替代` | 主窗 `detail` 索引驱动 |
+| `completed-files-changed` | `原生替代` | 列表/完成页状态驱动 |
+| `app-update-progress` | `延期/精简` | 正式安装器接入时补进度回调 |
+| `net-speed-progress` | `已实现` | `net.rs` 经 `UiTx` 推送实时测速进度 |
+
+---
+
+## 3. 8 项 Tauri 插件替代方案
+
+| 原 Tauri 插件 | GPUI 替代实现 | 状态 |
+|---|---|---|
+| `tauri_plugin_notification` | 底部状态栏 + 独立提示（原生 Toast 待补） | `延期/精简` |
+| `tauri_plugin_opener` | `open = "5"`（仅在 `spawn_blocking` 中打开本地目录） | `已实现` |
+| `tauri_plugin_dialog` | `rfd = "=0.16.0"`（目录/可执行文件/JSON 弹窗） | `已实现` / `跨平台待验` |
+| `tauri_plugin_clipboard_manager` | GPUI 内置 `cx.read_from_clipboard` / `write_to_clipboard` | `已实现` |
+| `tauri_plugin_updater` | `minisign-verify = "0.2.5"` + `updater.rs` | `已实现`（校验层） |
+| `tauri_plugin_process` | `cx.quit()` + `Service::drop` 协作暂停与落盘 | `已实现` |
+| `tauri_plugin_autostart` | `winreg = "0.55"`（隔离键 `AnythingGPUIpreview`） | `原生替代` / `跨平台待验` |
+| `tauri_plugin_single_instance` | `std::fs::File::try_lock` 数据目录 `.lock` 独占锁 | `已实现` |
+
+---
+
+## 4. `v0.8.3` → `v0.9.0` 安全迁移与回退手册
+
+> **严禁**两个引擎同时打开同一份 `tasks.sqlite`；执行迁移前必须先完全退出旧版与预览版客户端。
+
+### 4.1 SQLite 备份迁移（CLI）
+
+```powershell
+# 1. 查看版本确认程序正常
+.\anything-native-preview.exe --version
+
+# 2. 从 v0.8.x 库只读拷贝校验并迁移到预览目录（自动先备份旧预览库至 backups/）
+$env:ANYTHING_GPUI_ROOT = "$env:LOCALAPPDATA\Anything-GPUI-Preview"
+.\anything-native-preview.exe --migrate-from "$env:APPDATA\anything-downloader\tasks.sqlite"
+```
+
+输出 `migrated_tasks=<N> backup=<BACKUP_PATH>`；若任一实例正在运行，返回退出码 `2` 并拒绝修改数据库。源数据库全程只读拷贝，不被写入。
+
+### 4.2 回退恢复（CLI）
+
+```powershell
+# 退出 GPUI 预览版后，恢复到迁移前自动备份的数据库
+.\anything-native-preview.exe --rollback-from "<BACKUP_PATH>"
+```
+
+若要完全退回 `v0.8.3`，直接继续使用原有 Tauri 正式版即可；预览版的配置、数据库、自启项（`AnythingGPUIpreview`）和扩展桥接令牌完全独立，不会影响正式版。
+
+### 4.3 跨版本无敏感信息导出/导入（GUI）
+
+设置 → 高级 → **任务备份与导入导出**：导出仅包含 `url` / `dir` / `filename` / `kind`（不含 Cookie、Authorization、令牌），导入默认以暂停态写入并校验协议与目录路径。
+
+---
+
+## 5. 正式切换前仍须满足的门槛（阻塞项诚实清单）
+
+1. **跨平台原生验收**：macOS arm64 与 Linux x64（X11/Wayland）的实机构建、窗口、托盘、对话框与中文 IME 验收尚未执行（已准备 `.github/workflows/gpui-ci.yml` 待远端 Runner 运行）。
+2. **多 DPI / 输入法 / 真实交互全覆盖**：本机仅验证 125% DPI（含 `860×540`、`1080×720`、`1440×900`、`1350×900`）；100%/150%/200% 缩放、跨屏移动与微软拼音 IME 候选窗需人工复核。
+3. **同口径性能决策（C02）**：需在隔离环境中与 Tauri `dl-app.exe`（须先为其补齐禁用 `nm::ensure_registered()` 的隔离参数）完成 60 s 长跑与 ETW GPU 呈现延迟对比。
+4. **签名与安装器渠道（D08）**：正式安装包（NSIS/DMG/AppImage）、代码签名/公证以及生产 minisign 私钥发布链路需在切换正式渠道前单独配置。
+5. **精简/延期项决策**：产品需确认独立进度窗/完成浮窗、关机/休眠电源动作、拖拽排序、远程访问与站点镜像面板是否纳入 v0.9.0 首发或顺延至 v0.9.x。

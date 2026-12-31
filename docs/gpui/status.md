@@ -10,7 +10,7 @@
 |D03|Windows 独立预览接入 dl-engine|本地 HTTP 闭环通过，积压与异常退出待补测|U03 七张截图初检通过|
 |D04–05|全功能接入已交付（高级操作/嗅探/HLS/确认流）|C04–05 本地集成 28 项通过，异常强杀与媒体合并全集待补测|U04–05 静态复核无硬性阻断，动态/IME/多 DPI 待补|
 |D06–07|设置持久化/诊断/扩展 HTTP 桥接与桌面集成已交付|本地协议/隔离/注册表未污染已核，跨平台与无闪窗待补|U06 静态复核无硬性阻断，U07 托盘与重连待实测|
-|D08–09|等待系统集成|待 C08–09|待 U08–09|
+|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（图标/VersionInfo/minisign 验签层/CLI 迁移回退/CI/打包/[检查表](release-checklist.md)）|C08–09 Windows 本地全检通过（37 项）；跨平台 CI 与正式签名待执行|U08–09 动态 QA 与末轮独立复核无阻断项（附轻微建议）；跨 DPI/IME/macOS/Linux 待测|
 
 ## C00 · Codex 独立复核
 
@@ -90,3 +90,30 @@ Antigravity 两条开发线并行交付，Codex 复审后集成。Windows 标题
 - **独立 UI 复核**：重抓全部 13 张 `.smoke/d04/*.png` 后由独立只读子会话复审；首轮检出 `11-extension-started.png` 因说明行缩短导致脚本未点中 `启动桥接` 以及 `03-sniff-live.png` “来源”未中文化，已修复并重抓重审，最终结论 **通过**（令牌脱敏 `21b9b535…8880`、空嗅探列表隐藏 `清空嗅探`、嗅探类型与来源全中文化均已核实；残留轻微标点/禁用态建议记录待后续处理）。
 - **打包**：本地 `.smoke/Anything-GPUI-full-windows-x64.zip` 与 `.smoke/Anything-GPUI-full-screenshots.zip` 已按本轮构建更新。
 - **尚未完成**：安装包/签名/自动更新（D08–D09）、macOS/Linux 实机验证、同口径 Tauri 桌面端性能对比及 60 s 长跑/ETW 测量、U01–U07 动态/IME/多 DPI/托盘/扩展重连验收。
+
+## 2026-12-31 · D08–D09 Windows 发布候选收尾（`v0.9.0-preview.1`）
+
+在 `feature/gpui-0.9` 上完成 Windows 预览候选收尾交付，正式版 `v0.8.3` 与 `main` 保持不变，未推送或发布。
+
+- **新增与变更**：
+  - Windows 资源与版本：`native-ui/Cargo.toml` 升至 `0.9.0-preview.1`，新增 `native-ui/app.rc` 与 `native-ui/build.rs` 嵌入官方图标 `../src-tauri/icons/icon.ico` 及 `VS_VERSION_INFO`（`ProductName = Anything Downloader (GPUI Preview)`，`FileDescription = Anything Downloader Native Preview`，`FileVersion = 0.9.0-preview.1`）。
+  - 更新校验层：`native-ui/src/updater.rs` 嵌入 `src-tauri/tauri.conf.json` 公钥，实现清单解析、GitHub Release 下载 URL 白名单、`minisign-verify` 验签及 `version:` 可信注释绑定、暂存目录失败清理，以及按代理执行的只读手动检查（`prefs.rs` 复用该实现）。
+  - CLI 维护与 UI 收尾：`native-ui/src/main.rs` 新增 `--version`、`--migrate-from <SOURCE_DB>`、`--rollback-from <BACKUP_DB>`（与数据目录 `.lock` 独占锁互斥，占用时返回退出码 `2`）；`flows.rs` 增加 `page_frame` 底部 `.pb_6()` 留白；`prefs.rs` 为非自定义代理态输入框增加置灰（`opacity(0.65)`）与说明文案，并高亮当前画质预设（默认 `最佳`）。
+  - 隔离 CI、打包脚本与对账文档：新增 `.github/workflows/gpui-ci.yml`（三平台独立工作流，仅在 `workflow_dispatch` / 相关路径 PR / `feature/gpui-*` 触发）、`scripts/package-gpui.ps1` 与 [发布候选检查表](release-checklist.md)（完整对账 63 项命令、10 项事件、8 项插件与迁移回退手册）。
+- **构建产物与校验和**：
+  - 可执行文件：`E:\cargo-target\release\anything-native-preview.exe`（`40,409,600` bytes），SHA256 `1DF61D3A08CB666258E81E6094FA64D79A8F68E8B63A692A7838532398558C69`。
+  - 便携打包（`.smoke/dist/`，经 `pwsh -File scripts/package-gpui.ps1 -SkipBuild` 生成，含更新后的 `native-ui/README.md`）：
+    - `Anything-GPUI-v0.9.0-preview.1-windows-x64.zip`（`14,941,769` bytes），SHA256 `775416F521C0845BB0E836EABD47D109D496BC6921F2668DA091CACCF2557C0B`。
+    - `anything-downloader-extension.zip`（`178,391` bytes），SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`。
+    - 同步生成 `SHA256SUMS.txt` 与 `gpui-preview-manifest.json`（`channel: "gpui-preview"`，`requires_minisign_before_release: true`）。
+  - 本地复核包：`.smoke/Anything-GPUI-full-windows-x64.zip`（`14,764,813` bytes，SHA256 `B8CECD241914FCBC46AABCDCA32A58A5F8EA058A0A46B10B7921FE4180CC8CE7`）与 `.smoke/Anything-GPUI-full-screenshots.zip`（15 张 PNG，`976,447` bytes，SHA256 `A695F054879DCB3528BB13B14083F71450B663F4B5665A966C9D1FB41C59F5F5`）。
+- **自动化验证与 CLI 实测**：
+  - `native-ui`：`cargo +1.100.1 fmt --check`、`rustfmt +1.100.1 --edition 2024 --check src/shell.rs`、`cargo +1.100.1 clippy --release --locked --all-targets -- -D warnings` 全部通过（零警告）；`cargo +1.100.1 test --release --locked` **37 passed, 0 failed**（含新增 `updater` 验签/URL 校验单测及 `updater_staging_download_verifies_and_cleans_up_on_corruption` 集成测试）。
+  - 既有回归：`cargo test --workspace --locked` **201 passed, 0 failed, 3 ignored**；`node scripts/test_extension_transport.cjs`、`node scripts/test_extension_ui.cjs`（Volta `@playwright/test`）与 `ui` `npm run test:store`（**11 passed, 0 failed**）全部通过。
+  - CLI 维护参数实测：`--version` 输出 `anything-native-preview 0.9.0-preview.1`（rc=0）；`--migrate-from` 成功迁移测试库并输出备份路径（rc=0，源库未改动）；`--rollback-from` 回退校验通过（rc=0）；实例运行占用期间执行 `--migrate-from` 返回退出码 `2`。
+- **动态 QA 与独立 UI 复核**：
+  - Windows 11（125% DPI）动态 QA（`.smoke/d04/qa_dynamic.py`）：覆盖 `U01`（`860×540`、`1080×720`、`1440×900` 深浅主题正常启退）、`U02+U03`（万条滚动、`Ctrl+K` 搜索 `00001`、`Ctrl+N` 新建、`Esc`）、`U06`（并发 `+` → `保存并应用` 落库 `2` 并重载一致）、`U07`（双实例启动提示与 `.lock` 互斥、`PRAGMA integrity_check == ok`、无 `AnythingGPUIpreview` 注册表残留）。同时重跑 `.smoke/d04/capture.py` 刷新 `01`–`13` 截图，`demo.bin` 逐字节校验一致，日志无报错。
+  - 独立只读 UI 复核（未读取源码）审阅 `06`–`09`、`14-min-860x540.png`、`15-second-instance.png`，结论：**存在轻微建议项（无硬性阻断）**。`07`/`09` 通过；`06` 代理非自定义置灰清晰（建议可加极浅灰底）；`15` 重复实例提示明确（建议圆点改琥珀色）；`08-settings-advanced.png` 按钮文字完整但卡片底边/圆角仍贴近状态栏顶线且无滚动条提示；`14-min-860x540.png`（演示 20 条）右侧列表清晰，左侧栏在 `外观主题` 上方仅露出至 `资源嗅探`，`网络诊断`/`下载设置`/`浏览器扩展` 需滚动访问且缺少可见滚动条指示。
+- **注记与仍待满足的正式切换门槛**：
+  - 既有 [性能基准报告](perf-benchmark.md) 采样于 `source_label` 及 D08 资源/更新模块合入前的构建（SHA256 `3435EB699E64CDA1C5C04E1160B995867B7C12B77A9B4FFF69F66E5B058F12F0`），未启动 `dl-app.exe`（规避 `nm::ensure_registered()` 改动 HKCU 注册表）。
+  - 正式切换仍受 [发布候选检查表](release-checklist.md#5-正式切换前仍须满足的门槛阻塞项诚实清单) 约束：macOS/Linux 原生实机验证、100%/150%/200% DPI 与微软拼音 IME 动态验收、隔离版 Tauri 60 s 与 ETW 性能对比、正式安装包/代码签名/生产 minisign 私钥发布链路及延期项产品决策。

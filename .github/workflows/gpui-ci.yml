@@ -1,0 +1,107 @@
+name: GPUI Preview CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "feature/gpui-*"
+    paths:
+      - "native-ui/**"
+      - "crates/**"
+      - "extension/**"
+      - ".github/workflows/gpui-ci.yml"
+  pull_request:
+    paths:
+      - "native-ui/**"
+      - "crates/**"
+      - "extension/**"
+      - ".github/workflows/gpui-ci.yml"
+
+jobs:
+  native-ui:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: anything-gpui-windows-x64
+            exe: anything-native-preview.exe
+          - os: macos-latest
+            artifact: anything-gpui-macos-arm64
+            exe: anything-native-preview
+          - os: ubuntu-22.04
+            artifact: anything-gpui-linux-x64
+            exe: anything-native-preview
+            linux: true
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux GPUI build dependencies
+        if: matrix.linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxcb1-dev libvulkan-dev libfontconfig1-dev libssl-dev pkg-config
+
+      - name: Install Rust 1.100.1
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native-ui
+
+      - name: Format check
+        working-directory: native-ui
+        run: |
+          cargo fmt --check
+          rustfmt --edition 2024 --check src/shell.rs
+
+      - name: Clippy
+        working-directory: native-ui
+        run: cargo clippy --release --locked --all-targets -- -D warnings
+
+      - name: Test
+        working-directory: native-ui
+        run: cargo test --release --locked
+
+      - name: Build release
+        working-directory: native-ui
+        run: cargo build --release --locked
+
+      - name: Package portable artifact (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "native-ui/target/release/${{ matrix.exe }}" "dist/${{ matrix.exe }}"
+          Copy-Item "native-ui/README.md" "dist/README.md"
+          if (Test-Path LICENSE) { Copy-Item LICENSE "dist/LICENSE" }
+          $hash = (Get-FileHash -Algorithm SHA256 "dist/${{ matrix.exe }}").Hash
+          "$hash  ${{ matrix.exe }}" | Set-Content -Encoding utf8 "dist/SHA256SUMS.txt"
+          Compress-Archive -Path "dist/*" -DestinationPath "${{ matrix.artifact }}.zip" -Force
+
+      - name: Package portable artifact (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "native-ui/target/release/${{ matrix.exe }}" "dist/${{ matrix.exe }}"
+          cp native-ui/README.md dist/README.md
+          [ -f LICENSE ] && cp LICENSE dist/LICENSE || true
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist && sha256sum "${{ matrix.exe }}" > SHA256SUMS.txt)
+          else
+            (cd dist && shasum -a 256 "${{ matrix.exe }}" > SHA256SUMS.txt)
+          fi
+          tar -czf "${{ matrix.artifact }}.tar.gz" -C dist .
+
+      - name: Upload preview artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.artifact }}.zip
+            ${{ matrix.artifact }}.tar.gz
+          if-no-files-found: error
