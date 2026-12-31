@@ -10,7 +10,7 @@
 |D03|Windows 独立预览接入 dl-engine|本地 HTTP 闭环通过，积压与异常退出待补测|U03 七张截图初检通过|
 |D04–05|全功能接入已交付（高级操作/嗅探/HLS/确认流）|C04–05 本地集成 28 项通过，异常强杀与媒体合并全集待补测|U04–05 静态复核无硬性阻断，动态/IME/多 DPI 待补|
 |D06–07|设置持久化/诊断/扩展 HTTP 桥接与桌面集成已交付|本地协议/隔离/注册表未污染已核，跨平台与无闪窗待补|U06 静态复核无硬性阻断，U07 托盘与重连待实测|
-|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（彻底迁移至 `gpui-kit = "=1.2.0"` 并启用 `set_locale("zh-CN")`、Toast 位于状态栏上方、补齐跨平台选择器/自启动/通知与 Linux D-Bus 定位、打通签名更新清单与带进度暂存验签、全量业务能力与隔离版 Windows NSIS 预览安装器）|C08–09 全仓本地回归通过（`native-ui` 53 / 工作区 201 / 扩展 transport+UI / 前端 11）；跨平台 CI 与正式签名待执行|U08–09 本轮独立复核 **7/7 通过**（0 阻断，含 `26-toast-above-statusbar.png` 实证，全套 **26** 张截图归档）；多 DPI/真实 IME 候选窗/macOS/Linux 待测|
+|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（彻底迁移至 `gpui-kit = "=1.2.0"` 并启用 `set_locale("zh-CN")`、Toast 位于状态栏上方、补齐跨平台选择器/自启动/通知与 Linux D-Bus 定位、打通签名更新清单与带进度暂存验签、全量业务能力与隔离版 Windows NSIS 预览安装器）|C08–09 全仓本地回归与三平台 CI 通过（`GPUI Preview CI #52989293996`，Windows/macOS/Ubuntu 各 `53/53`、`clippy -D warnings` 零警告；工作区 201 / 扩展 transport+UI / 前端 11）；正式签名待配置|U08–09 本轮独立复核 **7/7 通过**（0 阻断，含 `26-toast-above-statusbar.png` 实证，全套 **26** 张截图归档）；多 DPI/真实 IME 候选窗/macOS/Linux 实机交互待测|
 
 ## C00 · Codex 独立复核
 
@@ -361,3 +361,19 @@ Antigravity 两条开发线并行交付，Codex 复审后集成。Windows 标题
   - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
   - `.smoke/Anything-GPUI-full-windows-x64.zip`（`17,029,561` bytes）：SHA256 `273EC0DAA0298683BEE82952FDEBF25B227308F05B4FD11181707E041C34C653`
   - `.smoke/Anything-GPUI-full-screenshots.zip`（26 张 PNG，`2,000,131` bytes）：SHA256 `EA2FC3CFAFB860CB0BDF0D77973EA2DBCA64B424C44B377DF44B19D448C04DE4`
+
+## 2026-12-31 · 三平台 GitHub Actions CI 首轮全绿验证（`#52989293996`）
+
+仅推送 `feature/gpui-0.9` 触发 `.github/workflows/gpui-ci.yml`（未改动 `main`、未创建 PR/Tag/Release、未触碰 `crates/dl-*` / `src-tauri/*` / `native-ui/Cargo.toml` / `native-ui/Cargo.lock`）。
+
+- **推送前与首轮 CI 修复**：
+  - `46bb60a`：修正 `native-ui/src/desktop.rs` 非 Windows 分支的 `dead_code` 守卫（`reveal_target_path`、`xml_escape`、`desktop_exec_escape`、`macos_launch_agent_plist`、`linux_autostart_desktop`、`read_file_autostart`、`write_file_autostart`）；在 `.github/workflows/gpui-ci.yml` 补充 `libx11-dev libx11-xcb-dev` 依赖并在 Unix 便携包中同步打入 `anything-downloader-extension.zip`（排除 `fixtures/`）及 SHA256SUMS。
+  - 首轮 CI（`#52987758691`）中 `ubuntu-22.04` 与 `macos-latest` 均顺利编译 `gpui-kit = "=1.2.0"` 与全部依赖，仅在 `src/desktop.rs:149–150` 触发 `clippy::default-constructed-unit-structs`；提交 `982d4dd` 为 Windows/非 Windows `TaskbarHandle` 与 `BalloonHandle` 统一新增 `pub fn new() -> Self`（零 `#[allow]` 抑制），本地 `fmt` / `clippy` / `53/53` 测试通过后重推。
+- **三平台 CI 全绿结果（Run `#52989293996`）**：
+  - 链接：<https://github.com/CavinHuang/any-downloader/actions/runs/52989293996>
+  - 提交：`982d4dd81be29a5df8a18a7d3284b1e5cef24b6e`
+  - 所有平台均通过 `Format check`、`Clippy (--release --locked --all-targets -- -D warnings)`、`Test (--release --locked)`、`Build release (--locked)`、打包与产物上传：
+    - `windows-latest`（job `164067531326`，`11m29s`）：**53 passed, 0 failed, 0 ignored**（3.72s）；产物 `anything-gpui-windows-x64`（`17,166,575` bytes；内含 `Anything-GPUI-v0.9.0-preview.1-windows-x64.zip` `17,034,795` bytes，SHA256 `18CB85E43F38BFA10A50E5D2891945622D1D3D2193AFFBDEC12EA015FC2BBD05`；注：runner 无 `makensis.exe`，NSIS 安装包仅在本地 NSIS v3.13 环境编译校验，CI 跳过）。
+    - `macos-latest`（arm64，job `164067531175`，`14m49s`）：**53 passed, 0 failed, 0 ignored**（2.73s）；产物 `anything-gpui-macos-arm64`（`15,844,778` bytes，`.tar.gz` 内含可执行文件、说明与扩展包）。
+    - `ubuntu-22.04`（x64，job `164067530864`，`10m32s`）：**53 passed, 0 failed, 0 ignored**（2.96s）；产物 `anything-gpui-linux-x64`（`25,966,447` bytes，`.tar.gz` 内含可执行文件、说明与扩展包）。
+- **仍待执行的正式切换门槛**：macOS arm64 与 Linux x64 实机 GUI 交互/文件对话框/LaunchAgent 与 XDG 自启动/系统通知/IME 验收；Windows 100%/150%/200% 多 DPI 与真实微软拼音 IME 候选窗人工复核；代码签名/公证与生产 `minisign` 发布链路（含可选是否在 Windows CI 安装 NSIS）；以及 `release-checklist.md` §5.5 中的延期项产品决策。
