@@ -1,6 +1,10 @@
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
 mod demo;
+#[cfg(test)]
+mod engine_tests;
+mod service;
+use service::{Action, Record, Service};
 
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::{
@@ -51,6 +55,7 @@ fn sync_titlebar_theme(_window: &Window, _dark: bool) {}
 
 #[derive(Clone, Copy)]
 struct Config {
+    demo: bool,
     count: usize,
     active: usize,
     seed: u64,
@@ -59,6 +64,7 @@ struct Config {
 
 fn parse_args() -> Config {
     let mut cfg = Config {
+        demo: false,
         count: 100,
         active: 8,
         seed: 42,
@@ -71,8 +77,10 @@ fn parse_args() -> Config {
             None => (arg.as_str(), None),
         };
         match key {
+            "--demo" => cfg.demo = true,
             "--dark" => cfg.dark = true,
             "--count" => {
+                cfg.demo = true;
                 if let Some(v) = inline.or_else(|| args.next()).and_then(|s| s.parse().ok()) {
                     cfg.count = v;
                 }

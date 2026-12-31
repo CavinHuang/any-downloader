@@ -93,6 +93,9 @@ struct MainView {
     speed_round: usize,
     bridge_round: usize,
     notice: String,
+    service: Option<Service>,
+    records: Vec<Record>,
+    index: std::collections::HashMap<String, usize>,
     _input_sub: Subscription,
 }
 
@@ -160,57 +163,77 @@ impl MainView {
         ];
         let mix = [4usize, 2, 3, 5, 6, 4, 2, 3, 4];
         let mut idle = 0usize;
-        let tasks = demo::fixtures(cfg.count, cfg.active, cfg.seed)
-            .into_iter()
-            .enumerate()
-            .map(|(i, t)| {
-                let (status, percent) = if t.active {
-                    (1, t.percent.min(99))
-                } else {
-                    let st = mix[idle % mix.len()];
-                    idle += 1;
-                    let pct = match st {
-                        4 => 100,
-                        2 => 0,
-                        3 => {
-                            if t.percent == 0 || t.percent >= 100 {
-                                35 + ((i * 17) % 50) as u8
-                            } else {
-                                t.percent
+        let service = if cfg.demo {
+            None
+        } else {
+            Some(Service::start(service::root()))
+        };
+        let tasks = if cfg.demo {
+            demo::fixtures(cfg.count, cfg.active, cfg.seed)
+                .into_iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let (status, percent) = if t.active {
+                        (1, t.percent.min(99))
+                    } else {
+                        let st = mix[idle % mix.len()];
+                        idle += 1;
+                        let pct = match st {
+                            4 => 100,
+                            2 => 0,
+                            3 => {
+                                if t.percent == 0 || t.percent >= 100 {
+                                    35 + ((i * 17) % 50) as u8
+                                } else {
+                                    t.percent
+                                }
                             }
-                        }
-                        5 => {
-                            if t.percent == 0 || t.percent >= 100 {
-                                18 + ((i * 23) % 60) as u8
-                            } else {
-                                t.percent
+                            5 => {
+                                if t.percent == 0 || t.percent >= 100 {
+                                    18 + ((i * 23) % 60) as u8
+                                } else {
+                                    t.percent
+                                }
                             }
-                        }
-                        _ => {
-                            if t.percent == 0 || t.percent >= 100 {
-                                10 + ((i * 13) % 45) as u8
-                            } else {
-                                t.percent
+                            _ => {
+                                if t.percent == 0 || t.percent >= 100 {
+                                    10 + ((i * 13) % 45) as u8
+                                } else {
+                                    t.percent
+                                }
                             }
-                        }
+                        };
+                        (st, pct)
                     };
-                    (st, pct)
-                };
-                let url = format!("https://{}/{}", hosts[i % hosts.len()], t.name);
-                Item {
-                    name: t.name,
-                    url,
-                    percent,
-                    status,
-                }
-            })
-            .collect();
+                    let url = format!("https://{}/{}", hosts[i % hosts.len()], t.name);
+                    Item {
+                        name: t.name,
+                        url,
+                        percent,
+                        status,
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索任务名称或链接..."));
-        let link = cx.new(|cx| InputState::new(window, cx).placeholder("输入演示下载链接"));
+        let link = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(if cfg.demo {
+                "输入演示下载链接"
+            } else {
+                "输入 HTTP/HTTPS 下载链接"
+            })
+        });
         let dir = cx.new(|cx| {
             let mut s = InputState::new(window, cx).placeholder("保存目录");
-            s.set_value("D:\\Downloads\\Anything", window, cx);
+            let default_dir = if cfg.demo {
+                "D:\\Downloads\\Anything".to_string()
+            } else {
+                service::downloads().to_string_lossy().to_string()
+            };
+            s.set_value(default_dir, window, cx);
             s
         });
         let proxy = cx.new(|cx| {
@@ -289,9 +312,26 @@ impl MainView {
             speed_round: 0,
             bridge_round: 0,
             notice: String::new(),
+            service,
+            records: Vec::new(),
+            index: std::collections::HashMap::new(),
             _input_sub,
         };
         view.refresh();
+        if view.service.is_some() {
+            view.poll(cx);
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(100))
+                        .await;
+                    if this.update(cx, |s, cx| s.poll(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         view
     }
 
@@ -302,6 +342,10 @@ impl MainView {
     }
 
     fn refresh(&mut self) {
+        self.refresh_list(true);
+    }
+
+    fn refresh_list(&mut self, reset_scroll: bool) {
         self.counts = [0; 7];
         self.counts[0] = self.tasks.len();
         for item in &self.tasks {
@@ -338,7 +382,219 @@ impl MainView {
             let visible: std::collections::HashSet<usize> = self.matched.iter().copied().collect();
             self.selected.retain(|i| visible.contains(i));
         }
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        if reset_scroll {
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        }
+    }
+
+    fn submit(&mut self, action: Action) {
+        let ok_msg = match &action {
+            Action::Add { urls, paused, .. } => {
+                if *paused {
+                    format!("已提交 {} 个暂停任务", urls.len())
+                } else {
+                    format!("已提交 {} 个下载任务", urls.len())
+                }
+            }
+            Action::Control { next: 1, .. } => "已请求开始/重试任务".to_string(),
+            Action::Control { next: 3, .. } => "已请求暂停任务".to_string(),
+            Action::Control { next: 6, .. } => "已请求取消任务".to_string(),
+            Action::Control { .. } => "已提交任务操作".to_string(),
+        };
+        let Some(service) = &self.service else {
+            self.notice = "当前为本地演示模式".to_string();
+            return;
+        };
+        match service.send(action) {
+            Ok(()) => self.notice = ok_msg,
+            Err(err) => self.notice = err,
+        }
+    }
+
+    fn control(&mut self, idx: usize, next: usize) {
+        if self.service.is_some() {
+            let Some(rec) = self.records.get(idx) else {
+                return;
+            };
+            let action = if next == 1 && rec.status == 4 {
+                let dir = if rec.dir.is_empty() {
+                    service::downloads().to_string_lossy().into_owned()
+                } else {
+                    rec.dir.clone()
+                };
+                Action::Add {
+                    urls: vec![rec.url.clone()],
+                    dir,
+                    paused: false,
+                }
+            } else {
+                Action::Control {
+                    id: rec.id.clone(),
+                    next,
+                }
+            };
+            self.submit(action);
+            return;
+        }
+        let Some(item) = self.tasks.get_mut(idx) else {
+            return;
+        };
+        let name = item.name.clone();
+        match next {
+            1 => {
+                if item.status == 4 {
+                    item.percent = 0;
+                }
+                item.status = 1;
+                self.notice = format!("演示模式：已开始 {name}");
+            }
+            3 => {
+                item.status = 3;
+                self.notice = format!("演示模式：已暂停 {name}");
+            }
+            6 => {
+                item.status = 6;
+                self.notice = format!("演示模式：已取消 {name}");
+            }
+            _ => {
+                item.status = next;
+            }
+        }
+        self.refresh_list(false);
+    }
+
+    fn poll(&mut self, cx: &mut Context<Self>) {
+        let Some(service) = &self.service else {
+            return;
+        };
+        let (changed, notice, created) = service.drain();
+        if changed.is_empty() && notice.is_none() && created.is_none() {
+            return;
+        }
+        let mut need_refresh = false;
+        for rec in changed {
+            let item = Item {
+                name: rec.name.clone(),
+                url: rec.url.clone(),
+                percent: rec.percent,
+                status: rec.status,
+            };
+            if let Some(&idx) = self.index.get(&rec.id) {
+                let prev = &self.tasks[idx];
+                if prev.status != item.status
+                    || prev.name != item.name
+                    || prev.url != item.url
+                    || (self.sort == 2 && prev.percent != item.percent)
+                {
+                    need_refresh = true;
+                }
+                self.tasks[idx] = item;
+                self.records[idx] = rec;
+            } else {
+                let idx = self.tasks.len();
+                self.index.insert(rec.id.clone(), idx);
+                self.tasks.push(item);
+                self.records.push(rec);
+                need_refresh = true;
+            }
+        }
+        if need_refresh {
+            self.refresh_list(false);
+        }
+        if let Some(id) = created
+            && let Some(&idx) = self.index.get(&id)
+        {
+            self.detail = Some(idx);
+            self.go(8);
+            if let Some(pos) = self.matched.iter().position(|&i| i == idx) {
+                self.scroll.scroll_to_item(pos, ScrollStrategy::Top);
+            }
+        }
+        if let Some(msg) = notice {
+            self.notice = msg;
+        }
+        cx.notify();
+    }
+
+    fn fmt_bytes(bytes: u64) -> String {
+        const KB: f64 = 1024.0;
+        const MB: f64 = KB * 1024.0;
+        const GB: f64 = MB * 1024.0;
+        let b = bytes as f64;
+        if b >= GB {
+            format!("{:.2} GB", b / GB)
+        } else if b >= MB {
+            format!("{:.1} MB", b / MB)
+        } else if b >= KB {
+            format!("{:.1} KB", b / KB)
+        } else {
+            format!("{bytes} B")
+        }
+    }
+
+    fn speed(&self, idx: usize) -> String {
+        if let Some(rec) = self.records.get(idx) {
+            if rec.bps > 0 {
+                return format!("{}/s", Self::fmt_bytes(rec.bps));
+            }
+            if rec.status == 1 {
+                return "0 B/s".to_string();
+            }
+            return "—".to_string();
+        }
+        let Some(item) = self.tasks.get(idx) else {
+            return "—".to_string();
+        };
+        if item.status == 1 {
+            format!(
+                "{:.1} MB/s",
+                1.2 + ((idx * 17 + item.percent as usize) % 88) as f64 / 10.0
+            )
+        } else {
+            "—".to_string()
+        }
+    }
+
+    fn stats(&self, idx: usize) -> String {
+        if let Some(rec) = self.records.get(idx) {
+            let mut parts = Vec::new();
+            if !rec.phase.is_empty() {
+                parts.push(rec.phase.clone());
+            }
+            let bytes = match rec.total {
+                Some(total) => format!(
+                    "{} / {}",
+                    Self::fmt_bytes(rec.downloaded),
+                    Self::fmt_bytes(total)
+                ),
+                None => Self::fmt_bytes(rec.downloaded),
+            };
+            parts.push(bytes);
+            if rec.status == 1 || rec.bps > 0 {
+                parts.push(format!("{}/s", Self::fmt_bytes(rec.bps)));
+            }
+            if !rec.error.is_empty() {
+                parts.push(format!("错误：{}", rec.error));
+            }
+            return parts.join(" · ");
+        }
+        let Some(item) = self.tasks.get(idx) else {
+            return String::new();
+        };
+        let phase = match item.status {
+            1 => "下载中",
+            2 => "排队中",
+            3 => "已暂停",
+            4 => "已完成",
+            5 => "下载失败",
+            6 => "已取消",
+            _ => "未知",
+        };
+        if item.status == 1 {
+            format!("{phase} · {}% · {}", item.percent, self.speed(idx))
+        } else {
+            format!("{phase} · {}%", item.percent)
+        }
     }
 
     fn set_dark(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -691,6 +947,8 @@ impl Render for MainView {
                             .text_color(rgb(if has_notice { p.fg } else { p.muted }))
                             .child(if has_notice {
                                 notice
+                            } else if self.service.is_some() {
+                                "实时 HTTP/HTTPS 下载 · 设置与服务项当前为本地模拟".to_string()
                             } else {
                                 "本地演示 · 不会实际下载".to_string()
                             }),

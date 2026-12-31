@@ -310,12 +310,13 @@ impl MainView {
             .child(div().flex_1().min_w_0().child("任务名称"))
             .child(div().w(px(104.)).flex_shrink_0().child("进度"))
             .children(wide.then(|| {
-                div()
-                    .w(px(90.))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
-                    .child("速度 · 示例")
+                div().w(px(90.)).flex_shrink_0().flex().justify_end().child(
+                    if self.service.is_some() {
+                        "速度"
+                    } else {
+                        "速度 · 示例"
+                    },
+                )
             }))
             .child(
                 div()
@@ -407,6 +408,56 @@ impl MainView {
             self.notice = format!("请先勾选要{verb}的任务");
             return;
         }
+        if self.service.is_some() {
+            let ids: Vec<usize> = self
+                .selected
+                .iter()
+                .copied()
+                .filter(|&i| self.tasks.get(i).is_some_and(|t| allow.contains(&t.status)))
+                .collect();
+            if ids.is_empty() {
+                self.notice = format!("所选任务无可{verb}项");
+                return;
+            }
+            let total = ids.len();
+            let mut sent = 0usize;
+            let mut err = None;
+            if let Some(svc) = self.service.as_ref() {
+                for i in ids {
+                    let Some(r) = self.records.get(i) else {
+                        continue;
+                    };
+                    let action = if next == 1 && r.status == 4 {
+                        Action::Add {
+                            urls: vec![r.url.clone()],
+                            dir: r.dir.clone(),
+                            paused: false,
+                        }
+                    } else {
+                        Action::Control {
+                            id: r.id.clone(),
+                            next,
+                        }
+                    };
+                    match svc.send(action) {
+                        Ok(()) => sent += 1,
+                        Err(e) => {
+                            err = Some(e);
+                            break;
+                        }
+                    }
+                }
+            }
+            let unsent = total - sent;
+            self.notice = if unsent == 0 {
+                format!("已提交{verb} {sent} 项任务")
+            } else if let Some(e) = err {
+                format!("已提交{verb} {sent} 项，未提交 {unsent} 项：{e}")
+            } else {
+                format!("已提交{verb} {sent} 项，未提交 {unsent} 项")
+            };
+            return;
+        }
         let mut n = 0usize;
         for &i in &self.selected {
             if let Some(t) = self.tasks.get_mut(i)
@@ -442,10 +493,12 @@ impl MainView {
             if n == 0 {
                 return None;
             }
-            (
-                format!("确认取消已选 {n} 项任务？仅变更状态为已取消，不删除记录"),
-                true,
-            )
+            let tip = if self.service.is_some() {
+                "将停止下载并保留记录"
+            } else {
+                "仅变更状态为已取消，不删除记录"
+            };
+            (format!("确认取消已选 {n} 项任务？{tip}"), true)
         } else {
             let name = self.tasks.get(target)?.name.as_str();
             (format!("确认取消任务「{name}」？"), false)
@@ -486,6 +539,64 @@ impl MainView {
                             self.dark,
                             cx,
                             move |s, _, _| {
+                                if s.service.is_some() {
+                                    s.confirm = None;
+                                    if batch {
+                                        let ids: Vec<usize> = s
+                                            .selected
+                                            .iter()
+                                            .copied()
+                                            .filter(|&i| {
+                                                s.tasks
+                                                    .get(i)
+                                                    .is_some_and(|t| t.status != 4 && t.status != 6)
+                                            })
+                                            .collect();
+                                        let total = ids.len();
+                                        if total == 0 {
+                                            s.notice = "所选任务均已完成或已取消".into();
+                                        } else {
+                                            let mut sent = 0usize;
+                                            let mut err = None;
+                                            if let Some(svc) = s.service.as_ref() {
+                                                for i in ids {
+                                                    let Some(r) = s.records.get(i) else {
+                                                        continue;
+                                                    };
+                                                    match svc.send(Action::Control {
+                                                        id: r.id.clone(),
+                                                        next: 6,
+                                                    }) {
+                                                        Ok(()) => sent += 1,
+                                                        Err(e) => {
+                                                            err = Some(e);
+                                                            break;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            let unsent = total - sent;
+                                            s.notice = if unsent == 0 {
+                                                format!("已提交取消 {sent} 项任务")
+                                            } else if let Some(e) = err {
+                                                format!(
+                                                    "已提交取消 {sent} 项，未提交 {unsent} 项：{e}"
+                                                )
+                                            } else {
+                                                format!("已提交取消 {sent} 项，未提交 {unsent} 项")
+                                            };
+                                        }
+                                    } else if s
+                                        .tasks
+                                        .get(target)
+                                        .is_some_and(|t| t.status != 4 && t.status != 6)
+                                    {
+                                        s.control(target, 6);
+                                    } else {
+                                        s.notice = "任务已完成或已取消".into();
+                                    }
+                                    return;
+                                }
                                 let mut n = 0usize;
                                 if batch {
                                     for &i in &s.selected {
@@ -533,6 +644,8 @@ impl MainView {
         };
         let desc = if has_tasks {
             "当前筛选状态或搜索关键词下暂无结果，可重置条件或新建任务"
+        } else if self.service.is_some() {
+            "当前下载列表为空，点击下方按钮创建下载任务"
         } else {
             "当前内存预览列表为空，点击下方按钮创建下载任务"
         };
@@ -601,7 +714,9 @@ impl MainView {
         let status_text = STATUS.get(item.status).copied().unwrap_or("未知");
         let row_h = if self.compact { 42. } else { 56. };
         let speed_col = wide.then(|| {
-            let text = if item.status == 1 {
+            let text = if self.service.is_some() {
+                self.speed(idx)
+            } else if item.status == 1 {
                 format!(
                     "{:.1} MB/s",
                     1.8 + (((idx % 27) * 13 + 5) % 27) as f32 * 0.7
@@ -778,6 +893,11 @@ impl MainView {
                     if st == 4 || st == 0 || st > 6 {
                         s.detail = Some(idx);
                         s.go(2);
+                        return;
+                    }
+                    if s.service.is_some() {
+                        let next = if st == 1 { 3 } else { 1 };
+                        s.control(idx, next);
                         return;
                     }
                     let msg = if let Some(t) = s.tasks.get_mut(idx) {

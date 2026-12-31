@@ -8,9 +8,18 @@ rust-version = "1.100"
 publish = false
 
 [dependencies]
+dl-engine = { path = "../crates/dl-engine" }
+dl-model = { path = "../crates/dl-model" }
+dirs = "5"
+tokio = { version = "1", features = ["full"] }
+url = "2"
 gpui-kit = "=1.2.0"
 
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "=0.16.0", default-features = false }
 raw-window-handle = "=0.6.2"
 windows-sys = { version = "=0.60.2", features = ["Win32_Graphics_Dwm", "Win32_Foundation"] }
+
+[dev-dependencies]
+dl-testserver = { path = "../crates/dl-testserver" }
+tempfile = "3"

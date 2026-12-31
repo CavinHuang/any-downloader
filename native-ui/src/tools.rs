@@ -297,7 +297,14 @@ impl MainView {
                                     .text_color(rgb(p.fg))
                                     .child("设置"),
                             )
-                            .child(badge("内存预览 · 即时生效", p.active_badge)),
+                            .child(badge(
+                                if self.service.is_some() {
+                                    "真实下载 · 代理/限速仅预览"
+                                } else {
+                                    "内存预览 · 即时生效"
+                                },
+                                p.active_badge,
+                            )),
                     )
                     .child(btn(
                         "set-go-ext",
@@ -609,13 +616,20 @@ impl MainView {
                                                 true, true, false, false, false, false, false,
                                                 false,
                                             ];
-                                            s.dir.update(cx, |i, cx| {
-                                                i.set_value("C:\\Downloads\\Anything", window, cx)
-                                            });
+                                            let def = if s.service.is_some() {
+                                                crate::service::downloads().display().to_string()
+                                            } else {
+                                                "C:\\Downloads\\Anything".to_string()
+                                            };
+                                            s.dir.update(cx, |i, cx| i.set_value(def, window, cx));
                                             s.proxy.update(cx, |i, cx| i.set_value("", window, cx));
                                             s.set_dark(false, window, cx);
-                                            s.notice =
-                                                "已恢复全部默认预览配置（内存即时生效）".into();
+                                            s.notice = if s.service.is_some() {
+                                                "已恢复默认配置（目录用于真实下载；代理与限速仅预览）"
+                                            } else {
+                                                "已恢复全部默认预览配置（内存即时生效）"
+                                            }
+                                            .into();
                                         },
                                     )),
                             ),
@@ -628,7 +642,16 @@ impl MainView {
                         card(&p)
                             .child(card_head("Anything Downloader 桌面预览版", "基于 GPUI Kit 1.2.0 与 Rust 2024 构建的中文下载工作台", &p))
                             .child(kv_row("版本号", format!("{} · GPUI 预览", env!("CARGO_PKG_VERSION")), &p))
-                            .child(kv_row("运行模式", "纯内存交互预览（不联网、不执行系统操作）".into(), &p))
+                            .child(kv_row(
+                                "运行模式",
+                                if self.service.is_some() {
+                                    "真实下载模式（HTTP/HTTPS 磁盘持久化；代理与限速仅预览）"
+                                } else {
+                                    "纯内存交互预览（不联网、不执行系统操作）"
+                                }
+                                .into(),
+                                &p,
+                            ))
                             .child(kv_row("当前会话", format!("任务 {} 条 · 开关 {} 项 · 并发 {} · 分段 {}", self.tasks.len(), on_cnt, self.limit, self.segments), &p))
                             .child(kv_row("主题与密度", format!("{} · {}", if self.dark { "深色主题" } else { "浅色主题" }, if self.compact { "紧凑密度" } else { "标准密度" }), &p)),
                     )
@@ -646,7 +669,11 @@ impl MainView {
                                     .gap_2()
                                     .pt_2()
                                     .child(btn("set-check-upd", "检查更新（模拟）", true, self.dark, cx, |s, _, _| {
-                                        s.notice = format!("当前为 {} · GPUI 预览（离线模拟，未发起真实网络请求，未执行更新）", env!("CARGO_PKG_VERSION"));
+                                        s.notice = if s.service.is_some() {
+                                            format!("当前为 {} · GPUI 预览（未接入自动更新，未发起更新检查）", env!("CARGO_PKG_VERSION"))
+                                        } else {
+                                            format!("当前为 {} · GPUI 预览（离线模拟，未发起真实网络请求，未执行更新）", env!("CARGO_PKG_VERSION"))
+                                        };
                                     }))
                                     .child(btn("set-about-ext", "浏览器扩展指南", false, self.dark, cx, |s, _, _| s.go(6))),
                             ),
@@ -663,7 +690,11 @@ impl MainView {
                         card(&p)
                             .child(card_head(
                                 "下载目录与传输参数",
-                                "仅在内存预览中生效，不会创建或修改磁盘目录",
+                                if self.service.is_some() {
+                                    "下载目录用于真实下载任务；并发上限与分段数当前仅预览"
+                                } else {
+                                    "仅在内存预览中生效，不会创建或修改磁盘目录"
+                                },
                                 &p,
                             ))
                             .child(kv_row("当前目录", dir_disp, &p))
@@ -684,20 +715,31 @@ impl MainView {
                                         |s, window, cx| {
                                             let v = s.dir.read(cx).value().to_string();
                                             if v.trim().is_empty() {
+                                                let def = if s.service.is_some() {
+                                                    crate::service::downloads()
+                                                        .display()
+                                                        .to_string()
+                                                } else {
+                                                    "C:\\Downloads\\Anything".to_string()
+                                                };
                                                 s.dir.update(cx, |i, cx| {
-                                                    i.set_value(
-                                                        "C:\\Downloads\\Anything",
-                                                        window,
-                                                        cx,
-                                                    )
+                                                    i.set_value(def, window, cx)
                                                 });
-                                                s.notice =
-                                                    "目录为空，已回填默认路径（内存预览）".into();
+                                                s.notice = if s.service.is_some() {
+                                                    "目录为空，已回填默认下载目录"
+                                                } else {
+                                                    "目录为空，已回填默认路径（内存预览）"
+                                                }
+                                                .into();
                                             } else {
-                                                s.notice = format!(
-                                                    "下载目录已设为 {}（内存预览）",
-                                                    v.trim()
-                                                );
+                                                s.notice = if s.service.is_some() {
+                                                    format!("下载目录已设为 {}", v.trim())
+                                                } else {
+                                                    format!(
+                                                        "下载目录已设为 {}（内存预览）",
+                                                        v.trim()
+                                                    )
+                                                };
                                             }
                                         },
                                     ))
@@ -708,10 +750,18 @@ impl MainView {
                                         self.dark,
                                         cx,
                                         |s, window, cx| {
-                                            s.dir.update(cx, |i, cx| {
-                                                i.set_value("C:\\Downloads\\Anything", window, cx)
-                                            });
-                                            s.notice = "已恢复默认下载目录（内存预览）".into();
+                                            let def = if s.service.is_some() {
+                                                crate::service::downloads().display().to_string()
+                                            } else {
+                                                "C:\\Downloads\\Anything".to_string()
+                                            };
+                                            s.dir.update(cx, |i, cx| i.set_value(def, window, cx));
+                                            s.notice = if s.service.is_some() {
+                                                "已恢复默认下载目录"
+                                            } else {
+                                                "已恢复默认下载目录（内存预览）"
+                                            }
+                                            .into();
                                         },
                                     ))
                                     .child(btn(
@@ -722,7 +772,12 @@ impl MainView {
                                         cx,
                                         |s, window, cx| {
                                             s.dir.update(cx, |i, cx| i.set_value("", window, cx));
-                                            s.notice = "已清空目录输入框（内存预览）".into();
+                                            s.notice = if s.service.is_some() {
+                                                "已清空目录输入框（新建任务将使用默认下载目录）"
+                                            } else {
+                                                "已清空目录输入框（内存预览）"
+                                            }
+                                            .into();
                                         },
                                     )),
                             )
@@ -1009,6 +1064,10 @@ impl MainView {
                                 s.notice = "已开启接管、嗅探与剪贴板联动（内存预览）".into();
                             }))
                             .child(btn("ext-sim-push", "模拟扩展推送", false, self.dark, cx, |s, window, cx| {
+                                if s.service.is_some() {
+                                    s.notice = "真实下载模式已禁用模拟扩展推送示例链接（请使用 --demo 预览）".into();
+                                    return;
+                                }
                                 s.go(1);
                                 s.link.update(cx, |i, cx| i.set_value("https://cdn.example.com/releases/anything-ext-sample.zip", window, cx));
                                 s.notice = "已模拟扩展推送示例链接到新建页（内存预览）".into();

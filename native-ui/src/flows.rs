@@ -236,7 +236,7 @@ fn empty_task_card(
 }
 
 fn task_actions(
-    (prefix, step, with_finish): (&'static str, u8, bool),
+    (prefix, step, with_finish, real): (&'static str, u8, bool, bool),
     idx: usize,
     status: usize,
     confirming: bool,
@@ -245,87 +245,165 @@ fn task_actions(
     cx: &mut Context<MainView>,
 ) -> Div {
     let mut row = div().flex().flex_wrap().items_center().gap_2();
-    match status {
-        1 => {
-            row = row.child(btn(
-                format!("{prefix}-step-{idx}"),
-                format!("模拟推进 +{step}%"),
-                true,
-                dark,
-                cx,
-                move |s, _, _| {
-                    if let Some(t) = s.tasks.get_mut(idx) {
-                        t.percent = t.percent.saturating_add(step).min(100);
-                        let done = t.percent >= 100;
-                        if done {
-                            t.status = 4;
-                        }
-                        let pct = t.percent;
-                        s.confirm = None;
-                        s.refresh();
-                        if done {
-                            s.go(9);
-                            s.notice = "任务已模拟推进至完成".into();
-                        } else {
-                            s.notice = format!("下载进度已推进至 {pct}%");
-                        }
-                    }
-                },
-            ));
-            if with_finish {
+    if real {
+        match status {
+            1 => {
                 row = row.child(btn(
-                    format!("{prefix}-done-{idx}"),
-                    "一键完成",
+                    format!("{prefix}-pause-{idx}"),
+                    "暂停",
                     false,
                     dark,
                     cx,
-                    move |s, _, _| {
-                        if let Some(t) = s.tasks.get_mut(idx) {
-                            t.percent = 100;
-                            t.status = 4;
-                            s.confirm = None;
-                            s.refresh();
-                            s.go(9);
-                            s.notice = "任务已模拟完成".into();
-                        }
+                    move |s, _, cx| {
+                        s.confirm = None;
+                        s.control(idx, 3);
+                        cx.notify();
                     },
                 ));
             }
-            row = row.child(btn(
-                format!("{prefix}-pause-{idx}"),
-                "暂停",
-                false,
-                dark,
-                cx,
-                move |s, _, _| {
-                    if let Some(t) = s.tasks.get_mut(idx) {
-                        t.status = 3;
+            2 => {
+                row = row
+                    .child(btn(
+                        format!("{prefix}-start-{idx}"),
+                        "开始下载",
+                        true,
+                        dark,
+                        cx,
+                        move |s, _, cx| {
+                            s.confirm = None;
+                            s.control(idx, 1);
+                            cx.notify();
+                        },
+                    ))
+                    .child(btn(
+                        format!("{prefix}-pause-{idx}"),
+                        "暂停",
+                        false,
+                        dark,
+                        cx,
+                        move |s, _, cx| {
+                            s.confirm = None;
+                            s.control(idx, 3);
+                            cx.notify();
+                        },
+                    ));
+            }
+            3 => {
+                row = row.child(btn(
+                    format!("{prefix}-resume-{idx}"),
+                    "继续下载",
+                    true,
+                    dark,
+                    cx,
+                    move |s, _, cx| {
                         s.confirm = None;
-                        s.refresh();
-                        s.notice = "任务已暂停".into();
-                    }
-                },
-            ));
+                        s.control(idx, 1);
+                        cx.notify();
+                    },
+                ));
+            }
+            4 => {
+                if with_finish {
+                    row = row.child(btn(
+                        format!("{prefix}-done-{idx}"),
+                        "查看完成页",
+                        true,
+                        dark,
+                        cx,
+                        |s, _, _| s.go(9),
+                    ));
+                }
+                row = row.child(btn(
+                    format!("{prefix}-retry-{idx}"),
+                    "重新下载",
+                    false,
+                    dark,
+                    cx,
+                    move |s, _, cx| {
+                        s.confirm = None;
+                        s.control(idx, 1);
+                        cx.notify();
+                    },
+                ));
+            }
+            5 => {
+                row = row.child(btn(
+                    format!("{prefix}-retry-{idx}"),
+                    "重试下载",
+                    true,
+                    dark,
+                    cx,
+                    move |s, _, cx| {
+                        s.confirm = None;
+                        s.control(idx, 1);
+                        cx.notify();
+                    },
+                ));
+            }
+            _ => {
+                row = row.child(btn(
+                    format!("{prefix}-restart-{idx}"),
+                    "重新开始",
+                    true,
+                    dark,
+                    cx,
+                    move |s, _, cx| {
+                        s.confirm = None;
+                        s.control(idx, 1);
+                        cx.notify();
+                    },
+                ));
+            }
         }
-        2 => {
-            row = row
-                .child(btn(
-                    format!("{prefix}-start-{idx}"),
-                    "立即开始",
+    } else {
+        match status {
+            1 => {
+                row = row.child(btn(
+                    format!("{prefix}-step-{idx}"),
+                    format!("模拟推进 +{step}%"),
                     true,
                     dark,
                     cx,
                     move |s, _, _| {
                         if let Some(t) = s.tasks.get_mut(idx) {
-                            t.status = 1;
+                            t.percent = t.percent.saturating_add(step).min(100);
+                            let done = t.percent >= 100;
+                            if done {
+                                t.status = 4;
+                            }
+                            let pct = t.percent;
                             s.confirm = None;
                             s.refresh();
-                            s.notice = "已开始下载".into();
+                            if done {
+                                s.go(9);
+                                s.notice = "任务已模拟推进至完成".into();
+                            } else {
+                                s.notice = format!("下载进度已推进至 {pct}%");
+                            }
                         }
                     },
-                ))
-                .child(btn(
-                    format!("{prefix}-qpause-{idx}"),
+                ));
+                if with_finish {
+                    row = row.child(btn(
+                        format!("{prefix}-done-{idx}"),
+                        "一键完成",
+                        false,
+                        dark,
+                        cx,
+                        move |s, _, _| {
+                            if let Some(t) = s.tasks.get_mut(idx) {
+                                t.percent = 100;
+                                t.status = 4;
+                                s.confirm = None;
+                                s.refresh();
+                                s.go(9);
+                                s.notice = "任务已模拟完成".into();
+                            }
+                        },
+                    ));
+                }
+                row = row.child(btn(
+                    format!("{prefix}-pause-{idx}"),
                     "暂停",
                     false,
                     dark,
@@ -339,38 +417,89 @@ fn task_actions(
                         }
                     },
                 ));
-        }
-        3 => {
-            row = row.child(btn(
-                format!("{prefix}-resume-{idx}"),
-                "恢复下载",
-                true,
-                dark,
-                cx,
-                move |s, _, _| {
-                    if let Some(t) = s.tasks.get_mut(idx) {
-                        t.status = 1;
-                        s.confirm = None;
-                        s.refresh();
-                        s.notice = "已恢复下载".into();
-                    }
-                },
-            ));
-        }
-        4 => {
-            row = row
-                .child(btn(
-                    format!("{prefix}-tocomp-{idx}"),
-                    "查看完成页",
+            }
+            2 => {
+                row = row
+                    .child(btn(
+                        format!("{prefix}-start-{idx}"),
+                        "立即开始",
+                        true,
+                        dark,
+                        cx,
+                        move |s, _, _| {
+                            if let Some(t) = s.tasks.get_mut(idx) {
+                                t.status = 1;
+                                s.confirm = None;
+                                s.refresh();
+                                s.notice = "已开始下载".into();
+                            }
+                        },
+                    ))
+                    .child(btn(
+                        format!("{prefix}-qpause-{idx}"),
+                        "暂停",
+                        false,
+                        dark,
+                        cx,
+                        move |s, _, _| {
+                            if let Some(t) = s.tasks.get_mut(idx) {
+                                t.status = 3;
+                                s.confirm = None;
+                                s.refresh();
+                                s.notice = "任务已暂停".into();
+                            }
+                        },
+                    ));
+            }
+            3 => {
+                row = row.child(btn(
+                    format!("{prefix}-resume-{idx}"),
+                    "恢复下载",
                     true,
                     dark,
                     cx,
-                    |s, _, _| s.go(9),
-                ))
-                .child(btn(
-                    format!("{prefix}-redl-{idx}"),
-                    "重新下载",
-                    false,
+                    move |s, _, _| {
+                        if let Some(t) = s.tasks.get_mut(idx) {
+                            t.status = 1;
+                            s.confirm = None;
+                            s.refresh();
+                            s.notice = "已恢复下载".into();
+                        }
+                    },
+                ));
+            }
+            4 => {
+                row = row
+                    .child(btn(
+                        format!("{prefix}-tocomp-{idx}"),
+                        "查看完成页",
+                        true,
+                        dark,
+                        cx,
+                        |s, _, _| s.go(9),
+                    ))
+                    .child(btn(
+                        format!("{prefix}-redl-{idx}"),
+                        "重新下载",
+                        false,
+                        dark,
+                        cx,
+                        move |s, _, _| {
+                            if let Some(t) = s.tasks.get_mut(idx) {
+                                t.percent = 0;
+                                t.status = 1;
+                                s.confirm = None;
+                                s.refresh();
+                                s.notice = "已重置并重新开始".into();
+                            }
+                        },
+                    ));
+            }
+            _ => {
+                row = row.child(btn(
+                    format!("{prefix}-retry-{idx}"),
+                    "重试下载",
+                    true,
                     dark,
                     cx,
                     move |s, _, _| {
@@ -379,28 +508,11 @@ fn task_actions(
                             t.status = 1;
                             s.confirm = None;
                             s.refresh();
-                            s.notice = "已重置并重新开始".into();
+                            s.notice = "已重新开始下载".into();
                         }
                     },
                 ));
-        }
-        _ => {
-            row = row.child(btn(
-                format!("{prefix}-retry-{idx}"),
-                "重试下载",
-                true,
-                dark,
-                cx,
-                move |s, _, _| {
-                    if let Some(t) = s.tasks.get_mut(idx) {
-                        t.percent = 0;
-                        t.status = 1;
-                        s.confirm = None;
-                        s.refresh();
-                        s.notice = "已重新开始下载".into();
-                    }
-                },
-            ));
+            }
         }
     }
     if status != 4 && status != 6 && !confirming {
@@ -447,8 +559,12 @@ fn task_actions(
                             true,
                             dark,
                             cx,
-                            move |s, _, _| {
-                                if let Some(t) = s.tasks.get_mut(idx) {
+                            move |s, _, cx| {
+                                if s.service.is_some() {
+                                    s.confirm = None;
+                                    s.control(idx, 6);
+                                    cx.notify();
+                                } else if let Some(t) = s.tasks.get_mut(idx) {
                                     t.status = 6;
                                     s.confirm = None;
                                     s.refresh();
@@ -475,6 +591,12 @@ fn task_actions(
 impl MainView {
     pub(super) fn create(&self, cx: &mut Context<Self>) -> AnyElement {
         let dark = self.dark;
+        let real = self.service.is_some();
+        let later_label = if real {
+            "保存为暂停（稍后）"
+        } else {
+            "加入排队"
+        };
         let p = Palette::of(dark);
         let raw = self.link.read(cx).value().to_string();
         let parsed = parse_links(&raw, &self.tasks);
@@ -500,10 +622,14 @@ impl MainView {
                         .flex_col()
                         .child(div().text_sm().font_medium().child("高级选项"))
                         .child(div().text_xs().text_color(rgb(p.muted)).child(format!(
-                            "{} 线程分段 · {}",
-                            self.segments,
+                            "{} · {}",
+                            if real {
+                                "自动分段".to_string()
+                            } else {
+                                format!("{} 线程分段", self.segments)
+                            },
                             if self.flags[11] {
-                                "加入排队"
+                                later_label
                             } else {
                                 "立即开始"
                             }
@@ -521,8 +647,8 @@ impl MainView {
                 )),
         );
         if self.flags[10] {
-            adv = adv
-                .child(
+            if !real {
+                adv = adv.child(
                     div()
                         .flex()
                         .flex_wrap()
@@ -560,72 +686,107 @@ impl MainView {
                                     s.segments = 8;
                                 })),
                         ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(p.muted))
-                                .child("添加后启动模式"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(btn(
-                                    "cr-mode-now",
-                                    "立即开始",
-                                    !self.flags[11],
-                                    dark,
-                                    cx,
-                                    |s, _, _| {
-                                        s.flags[11] = false;
-                                    },
-                                ))
-                                .child(btn(
-                                    "cr-mode-que",
-                                    "加入排队",
-                                    self.flags[11],
-                                    dark,
-                                    cx,
-                                    |s, _, _| {
-                                        s.flags[11] = true;
-                                    },
-                                )),
-                        ),
                 );
+            }
+            let mut mode_row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2();
+            if real {
+                mode_row = mode_row.pt_2().border_t_1().border_color(rgb(p.border));
+            }
+            adv = adv.child(
+                mode_row
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(p.muted))
+                            .child("添加后启动模式"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(btn(
+                                "cr-mode-now",
+                                "立即开始",
+                                !self.flags[11],
+                                dark,
+                                cx,
+                                |s, _, _| {
+                                    s.flags[11] = false;
+                                },
+                            ))
+                            .child(btn(
+                                "cr-mode-que",
+                                later_label,
+                                self.flags[11],
+                                dark,
+                                cx,
+                                |s, _, _| {
+                                    s.flags[11] = true;
+                                },
+                            )),
+                    ),
+            );
+        }
+        let mut link_actions = div().flex().flex_wrap().items_center().gap_2();
+        if !real {
+            link_actions = link_actions.child(btn("cr-sample", "填入示例链接", false, dark, cx, |s, w, cx| {
+                s.link.update(cx, |i, cx| i.set_value("https://cdn.example.com/releases/anything-dl-1.2.0.zip https://cdn.example.com/docs/manual-zh.pdf", w, cx));
+                s.notice = "已填入 2 条示例链接（草稿已保留）".into();
+            }));
+        }
+        link_actions = link_actions.child(btn(
+            "cr-clear",
+            "清空草稿",
+            false,
+            dark,
+            cx,
+            |s, w, cx| {
+                s.link.update(cx, |i, cx| i.set_value("", w, cx));
+                s.notice = "已清空链接草稿".into();
+            },
+        ));
+        let mut dir_card = card(&p)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(div().text_sm().font_medium().child("保存目录"))
+                    .child(div().text_xs().text_color(rgb(p.muted)).child(if real {
+                        "本地保存目录"
+                    } else {
+                        "内存预览路径"
+                    })),
+            )
+            .child(div().w_full().min_w_0().child(Input::new(&self.dir)));
+        if real {
+            dir_card = dir_card.child(div().text_xs().text_color(rgb(p.muted)).child(format!(
+                "留空默认保存到：{}",
+                service::downloads().display()
+            )));
         }
         let items = vec![
             card(&p)
-                .child(div().flex().items_center().justify_between().gap_2().child(div().text_sm().font_medium().child("下载链接")).child(div().text_xs().text_color(rgb(p.muted)).child(stat)))
-                .child(div().w_full().min_w_0().child(Input::new(&self.link)))
                 .child(
                     div()
                         .flex()
-                        .flex_wrap()
                         .items_center()
+                        .justify_between()
                         .gap_2()
-                        .child(btn("cr-sample", "填入示例链接", false, dark, cx, |s, w, cx| {
-                            s.link.update(cx, |i, cx| i.set_value("https://cdn.example.com/releases/anything-dl-1.2.0.zip https://cdn.example.com/docs/manual-zh.pdf", w, cx));
-                            s.notice = "已填入 2 条示例链接（草稿已保留）".into();
-                        }))
-                        .child(btn("cr-clear", "清空草稿", false, dark, cx, |s, w, cx| {
-                            s.link.update(cx, |i, cx| i.set_value("", w, cx));
-                            s.notice = "已清空链接草稿".into();
-                        })),
+                        .child(div().text_sm().font_medium().child("下载链接"))
+                        .child(div().text_xs().text_color(rgb(p.muted)).child(stat)),
                 )
+                .child(div().w_full().min_w_0().child(Input::new(&self.link)))
+                .child(link_actions)
                 .into_any_element(),
-            card(&p)
-                .child(div().flex().items_center().justify_between().gap_2().child(div().text_sm().font_medium().child("保存目录")).child(div().text_xs().text_color(rgb(p.muted)).child("内存预览路径")))
-                .child(div().w_full().min_w_0().child(Input::new(&self.dir)))
-                .into_any_element(),
+            dir_card.into_any_element(),
             adv.into_any_element(),
             div()
                 .flex()
@@ -633,22 +794,43 @@ impl MainView {
                 .items_center()
                 .gap_2()
                 .flex_shrink_0()
-                .child(btn("cr-next", "校验并进入确认", true, dark, cx, |s, _, cx| {
-                    let text = s.link.read(cx).value().to_string();
-                    let res = parse_links(&text, &s.tasks);
-                    if res.valid.is_empty() {
-                        s.notice = if text.trim().is_empty() {
-                            "请先输入至少一条 http:// 或 https:// 链接".into()
-                        } else if !res.dups.is_empty() && res.invalid.is_empty() {
-                            format!("检测到 {} 条重复链接，已自动去重，无新增项", res.dups.len())
+                .child(btn(
+                    "cr-next",
+                    "校验并进入确认",
+                    true,
+                    dark,
+                    cx,
+                    |s, _, cx| {
+                        let text = s.link.read(cx).value().to_string();
+                        let res = parse_links(&text, &s.tasks);
+                        if res.valid.is_empty() {
+                            s.notice = if text.trim().is_empty() {
+                                "请先输入至少一条 http:// 或 https:// 链接".into()
+                            } else if !res.dups.is_empty() && res.invalid.is_empty() {
+                                format!(
+                                    "检测到 {} 条重复链接，已自动去重，无新增项",
+                                    res.dups.len()
+                                )
+                            } else {
+                                format!(
+                                    "未找到有效 http(s) 链接（无效 {} 条，重复 {} 条）",
+                                    res.invalid.len(),
+                                    res.dups.len()
+                                )
+                            };
                         } else {
-                            format!("未找到有效 http(s) 链接（无效 {} 条，重复 {} 条）", res.invalid.len(), res.dups.len())
-                        };
-                    } else {
-                        s.go(7);
-                    }
-                }))
-                .child(btn("cr-back", "返回列表", false, dark, cx, |s, _, _| s.go(0)))
+                            s.go(7);
+                        }
+                    },
+                ))
+                .child(btn(
+                    "cr-back",
+                    "返回列表",
+                    false,
+                    dark,
+                    cx,
+                    |s, _, _| s.go(0),
+                ))
                 .into_any_element(),
         ];
         page_frame(
@@ -701,8 +883,16 @@ impl MainView {
                 )],
             );
         };
+        let real = self.service.is_some();
         let item = &self.tasks[idx];
-        let dir = self.dir.read(cx).value().to_string();
+        let dir = if real {
+            self.records
+                .get(idx)
+                .map(|r| r.dir.clone())
+                .unwrap_or_default()
+        } else {
+            self.dir.read(cx).value().to_string()
+        };
         let save_dir = if dir.trim().is_empty() {
             "默认下载目录".to_string()
         } else {
@@ -760,7 +950,11 @@ impl MainView {
                 .child(kv_row("保存目录", save_dir, &p))
                 .child(kv_row(
                     "分段配置",
-                    format!("{} 线程 · 任务索引 #{}", self.segments, idx + 1),
+                    if real {
+                        format!("自动分段 · 任务索引 #{}", idx + 1)
+                    } else {
+                        format!("{} 线程 · 任务索引 #{}", self.segments, idx + 1)
+                    },
                     &p,
                 ))
                 .child(
@@ -774,11 +968,16 @@ impl MainView {
                         .child(div().font_semibold().child(format!("{}%", item.percent))),
                 )
                 .child(progress_bar(&p, item.percent, item.status, 8.0))
+                .children(
+                    real.then(|| self.stats(idx))
+                        .filter(|s| !s.is_empty())
+                        .map(|s| kv_row("实时状态", s, &p)),
+                )
                 .into_any_element(),
             card(&p)
                 .child(div().text_sm().font_medium().child("任务操作"))
                 .child(task_actions(
-                    ("dt", 25, false),
+                    ("dt", 25, false, real),
                     idx,
                     item.status,
                     self.confirm == Some(idx),
@@ -791,7 +990,11 @@ impl MainView {
         page_frame(
             "flow-details-scroll",
             "任务详情",
-            "展示文件名、来源、进度与状态控制（内存预览）",
+            if real {
+                "展示文件名、来源、保存目录与实时状态控制"
+            } else {
+                "展示文件名、来源、进度与状态控制（内存预览）"
+            },
             top,
             &self.notice,
             &p,
@@ -801,16 +1004,32 @@ impl MainView {
 
     pub(super) fn confirmation(&self, cx: &mut Context<Self>) -> AnyElement {
         let dark = self.dark;
+        let real = self.service.is_some();
+        let later_label = if real {
+            "保存为暂停（稍后）"
+        } else {
+            "加入排队"
+        };
         let p = Palette::of(dark);
         let raw = self.link.read(cx).value().to_string();
         let dir = self.dir.read(cx).value().to_string();
         let save_dir = if dir.trim().is_empty() {
-            "默认下载目录".to_string()
+            if real {
+                service::downloads().display().to_string()
+            } else {
+                "默认下载目录".to_string()
+            }
         } else {
-            dir
+            dir.trim().to_string()
         };
         let parsed = parse_links(&raw, &self.tasks);
-        let init_status = if self.flags[11] { 2 } else { 1 };
+        let init_status = if self.flags[11] {
+            if real { 3 } else { 2 }
+        } else if real {
+            2
+        } else {
+            1
+        };
         let mut items = vec![
             card(&p)
                 .child(div().text_sm().font_medium().child("确认摘要"))
@@ -818,10 +1037,14 @@ impl MainView {
                 .child(kv_row(
                     "下载策略",
                     format!(
-                        "{} 线程分段 · {}",
-                        self.segments,
+                        "{} · {}",
+                        if real {
+                            "自动分段".to_string()
+                        } else {
+                            format!("{} 线程分段", self.segments)
+                        },
                         if self.flags[11] {
-                            "加入排队"
+                            later_label
                         } else {
                             "立即开始"
                         }
@@ -946,6 +1169,22 @@ impl MainView {
                                 s.notice = "当前草稿中没有可添加的有效链接".into();
                                 return;
                             }
+                            if s.service.is_some() {
+                                let urls = res.valid.into_iter().map(|(_, u)| u).collect();
+                                let raw_dir = s.dir.read(cx).value().to_string();
+                                let dir = if raw_dir.trim().is_empty() {
+                                    service::downloads().display().to_string()
+                                } else {
+                                    raw_dir.trim().to_string()
+                                };
+                                s.submit(Action::Add {
+                                    urls,
+                                    dir,
+                                    paused: s.flags[11],
+                                });
+                                cx.notify();
+                                return;
+                            }
                             let first = s.tasks.len();
                             let st = if s.flags[11] { 2 } else { 1 };
                             let n = res.valid.len();
@@ -996,7 +1235,11 @@ impl MainView {
         page_frame(
             "flow-confirm-scroll",
             "下载确认",
-            "二次确认待添加链接与参数，确认后写入内存任务列表",
+            if real {
+                "二次确认待添加链接与保存目录，确认后提交真实下载任务"
+            } else {
+                "二次确认待添加链接与参数，确认后写入内存任务列表"
+            },
             div().flex().gap_2().child(btn(
                 "cf-top-edit",
                 "返回草稿",
@@ -1012,6 +1255,7 @@ impl MainView {
     }
 
     pub(super) fn progress(&self, cx: &mut Context<Self>) -> AnyElement {
+        let real = self.service.is_some();
         let dark = self.dark;
         let p = Palette::of(dark);
         let fallback = self
@@ -1023,7 +1267,11 @@ impl MainView {
             return page_frame(
                 "flow-progress-scroll",
                 "下载进度",
-                "模拟推进当前任务进度并管理暂停、恢复、重试与取消",
+                if real {
+                    "查看实时下载进度并管理暂停、恢复、重试与取消"
+                } else {
+                    "模拟推进当前任务进度并管理暂停、恢复、重试与取消"
+                },
                 div().flex().gap_2().child(btn(
                     "pg-top-back",
                     "返回列表",
@@ -1100,24 +1348,34 @@ impl MainView {
                                 .font_bold()
                                 .child(format!("{}%", item.percent)),
                         )
-                        .child(div().text_xs().text_color(rgb(p.muted)).child(format!(
-                            "{} · {} 线程分段",
-                            status_label(item.status),
-                            self.segments
-                        ))),
+                        .child(div().text_xs().text_color(rgb(p.muted)).child(if real {
+                            let spd = self.speed(idx);
+                            if spd.is_empty() {
+                                status_label(item.status).to_string()
+                            } else {
+                                format!("{} · {}", status_label(item.status), spd)
+                            }
+                        } else {
+                            format!("{} · {} 线程分段", status_label(item.status), self.segments)
+                        })),
                 )
                 .child(progress_bar(&p, item.percent, item.status, 12.0))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(p.muted))
-                        .child("预览说明：点击下方按钮模拟分步推进至完成，不发起真实网络请求。"),
+                .child(div().text_xs().text_color(rgb(p.muted)).child(if real {
+                    self.stats(idx)
+                } else {
+                    "预览说明：点击下方按钮模拟分步推进至完成，不发起真实网络请求。".to_string()
+                }))
+                .children(
+                    real.then(|| self.records.get(idx))
+                        .flatten()
+                        .filter(|r| !r.dir.trim().is_empty())
+                        .map(|r| kv_row("保存目录", r.dir.clone(), &p)),
                 )
                 .into_any_element(),
             card(&p)
                 .child(div().text_sm().font_medium().child("进度控制"))
                 .child(task_actions(
-                    ("pg", 20, true),
+                    ("pg", 20, true, real),
                     idx,
                     item.status,
                     self.confirm == Some(idx),
@@ -1130,7 +1388,11 @@ impl MainView {
         page_frame(
             "flow-progress-scroll",
             "下载进度",
-            "实时模拟进度推进与任务状态流转",
+            if real {
+                "实时下载进度与任务状态控制"
+            } else {
+                "实时模拟进度推进与任务状态流转"
+            },
             top,
             &self.notice,
             &p,
@@ -1139,6 +1401,7 @@ impl MainView {
     }
 
     pub(super) fn completed(&self, cx: &mut Context<Self>) -> AnyElement {
+        let real = self.service.is_some();
         let dark = self.dark;
         let p = Palette::of(dark);
         let done: Vec<usize> = self
@@ -1178,7 +1441,24 @@ impl MainView {
                             .child(status_badge(&p, 4)),
                     )
                     .child(kv_row("来源链接", item.url.clone(), &p))
-                    .child(kv_row("记录目录", save_dir, &p))
+                    .child(kv_row(
+                        "记录目录",
+                        if real {
+                            self.records
+                                .get(i)
+                                .filter(|r| !r.dir.trim().is_empty())
+                                .map(|r| r.dir.clone())
+                                .unwrap_or(save_dir)
+                        } else {
+                            save_dir
+                        },
+                        &p,
+                    ))
+                    .children(
+                        real.then(|| self.stats(i))
+                            .filter(|s| !s.is_empty())
+                            .map(|s| kv_row("完成信息", s, &p)),
+                    )
                     .child(progress_bar(&p, 100, 4, 8.0))
                     .child(
                         div()
@@ -1208,8 +1488,13 @@ impl MainView {
                                 false,
                                 dark,
                                 cx,
-                                move |s, _, _| {
-                                    if let Some(t) = s.tasks.get_mut(i) {
+                                move |s, _, cx| {
+                                    if s.service.is_some() {
+                                        s.detail = Some(i);
+                                        s.go(8);
+                                        s.control(i, 1);
+                                        cx.notify();
+                                    } else if let Some(t) = s.tasks.get_mut(i) {
                                         t.percent = 0;
                                         t.status = 1;
                                         s.detail = Some(i);
@@ -1226,12 +1511,11 @@ impl MainView {
         if done.is_empty() {
             items.push(
                 card(&p)
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(p.muted))
-                            .child("暂无已完成任务，可在进度页模拟推进任务至完成。"),
-                    )
+                    .child(div().text_sm().text_color(rgb(p.muted)).child(if real {
+                        "暂无已完成任务，新建下载后将在此显示完成记录。"
+                    } else {
+                        "暂无已完成任务，可在进度页模拟推进任务至完成。"
+                    }))
                     .child(
                         div()
                             .flex()
@@ -1285,6 +1569,23 @@ impl MainView {
                                         .text_xs()
                                         .text_color(rgb(p.muted))
                                         .child(t.url.clone()),
+                                )
+                                .children(
+                                    real.then(|| {
+                                        let stats = self.stats(i);
+                                        let dir =
+                                            self.records.get(i).map(|r| r.dir.trim()).unwrap_or("");
+                                        let sub = match (dir.is_empty(), stats.is_empty()) {
+                                            (false, false) => format!("{dir} · {stats}"),
+                                            (false, true) => dir.to_string(),
+                                            (true, false) => stats,
+                                            (true, true) => String::new(),
+                                        };
+                                        (!sub.is_empty()).then(|| {
+                                            div().text_xs().text_color(rgb(p.muted)).child(sub)
+                                        })
+                                    })
+                                    .flatten(),
                                 ),
                         )
                         .child(
@@ -1310,8 +1611,13 @@ impl MainView {
                                     false,
                                     dark,
                                     cx,
-                                    move |s, _, _| {
-                                        if let Some(item) = s.tasks.get_mut(i) {
+                                    move |s, _, cx| {
+                                        if s.service.is_some() {
+                                            s.detail = Some(i);
+                                            s.go(8);
+                                            s.control(i, 1);
+                                            cx.notify();
+                                        } else if let Some(item) = s.tasks.get_mut(i) {
                                             item.percent = 0;
                                             item.status = 1;
                                             s.detail = Some(i);
