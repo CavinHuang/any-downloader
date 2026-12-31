@@ -96,7 +96,7 @@ pub(crate) fn compute_taskbar_state(records: &[Record]) -> TaskbarState {
 }
 
 #[cfg_attr(
-    not(any(target_os = "windows", target_os = "macos", test)),
+    not(any(target_os = "windows", target_os = "macos", target_os = "linux", test)),
     allow(dead_code)
 )]
 pub(crate) fn reveal_target_path(dir: &str, filename: Option<&str>) -> Option<PathBuf> {
@@ -727,7 +727,7 @@ pub(super) fn prompt_json_save(default_dir: PathBuf, cx: &App) -> Task<Option<Pa
     }
 }
 
-#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn xml_escape(raw: &str) -> String {
     raw.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -736,7 +736,7 @@ fn xml_escape(raw: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn desktop_exec_escape(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 2);
     out.push('"');
@@ -755,7 +755,7 @@ fn desktop_exec_escape(raw: &str) -> String {
     out
 }
 
-#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn macos_launch_agent_plist(exe: &Path) -> String {
     let escaped = xml_escape(&exe.to_string_lossy());
     format!(
@@ -776,7 +776,7 @@ pub(crate) fn macos_launch_agent_plist(exe: &Path) -> String {
     )
 }
 
-#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn linux_autostart_desktop(exe: &Path) -> String {
     let exec = desktop_exec_escape(&exe.to_string_lossy());
     format!(
@@ -790,12 +790,12 @@ X-GNOME-Autostart-enabled=true\n"
     )
 }
 
-#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 fn read_file_autostart(path: &Path) -> bool {
     path.is_file()
 }
 
-#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 fn write_file_autostart(path: &Path, enable: bool, content: &str) -> Result<(), String> {
     if enable {
         if let Some(parent) = path.parent() {

@@ -45,7 +45,7 @@ jobs:
         if: matrix.linux
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan-dev libfontconfig1-dev libfreetype6-dev libssl-dev pkg-config
+          sudo apt-get install -y libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan-dev libfontconfig1-dev libfreetype6-dev libssl-dev pkg-config
 
       - name: Install Rust 1.100.1
         uses: dtolnay/rust-toolchain@1.100.1
@@ -83,14 +83,17 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          mkdir -p dist
+          mkdir -p dist _ext
           cp "native-ui/target/release/${{ matrix.exe }}" "dist/${{ matrix.exe }}"
           cp native-ui/README.md dist/README.md
           [ -f LICENSE ] && cp LICENSE dist/LICENSE || true
+          rsync -a --exclude 'fixtures' extension/ _ext/
+          (cd _ext && zip -qr ../dist/anything-downloader-extension.zip .)
+          rm -rf _ext
           if command -v sha256sum >/dev/null 2>&1; then
-            (cd dist && sha256sum "${{ matrix.exe }}" > SHA256SUMS.txt)
+            (cd dist && sha256sum "${{ matrix.exe }}" anything-downloader-extension.zip > SHA256SUMS.txt)
           else
-            (cd dist && shasum -a 256 "${{ matrix.exe }}" > SHA256SUMS.txt)
+            (cd dist && shasum -a 256 "${{ matrix.exe }}" anything-downloader-extension.zip > SHA256SUMS.txt)
           fi
           tar -czf "${{ matrix.artifact }}.tar.gz" -C dist .
 
