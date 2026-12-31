@@ -146,8 +146,8 @@ impl State {
         Self {
             inited: false,
             tray: None,
-            taskbar: platform::TaskbarHandle::default(),
-            balloon: platform::BalloonHandle::default(),
+            taskbar: platform::TaskbarHandle::new(),
+            balloon: platform::BalloonHandle::new(),
             last_taskbar: TaskbarState::None,
             notify_enabled: true,
             seen_statuses: HashMap::new(),
@@ -861,6 +861,10 @@ mod platform {
     }
 
     impl TaskbarHandle {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
         fn ensure(&mut self) -> *mut c_void {
             if !self.ptr.is_null() {
                 return self.ptr;
@@ -972,6 +976,10 @@ mod platform {
     }
 
     impl BalloonHandle {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
         pub fn send(&mut self, w: &Window, title: &str, body: &str, is_error: bool) {
             let Some(hwnd) = live_hwnd(w) else {
                 return;
@@ -1244,11 +1252,19 @@ mod platform {
     #[derive(Default)]
     pub struct TaskbarHandle;
     impl TaskbarHandle {
+        pub fn new() -> Self {
+            Self
+        }
+
         pub fn apply(&mut self, _: &Window, _: TaskbarState) {}
     }
     #[derive(Default)]
     pub struct BalloonHandle;
     impl BalloonHandle {
+        pub fn new() -> Self {
+            Self
+        }
+
         pub fn send(&mut self, _: &Window, title: &str, body: &str, is_err: bool) {
             #[cfg(target_os = "macos")]
             {
