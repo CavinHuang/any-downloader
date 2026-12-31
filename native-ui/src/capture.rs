@@ -1,4 +1,5 @@
 use super::*;
+use dl_engine::site_adapt::{SiteFileItem, SiteInspectResult};
 use dl_model::CreateTask;
 use dl_net::page_sniff::PageSniffItem;
 use dl_ytdlp::{FormatOption, InspectResult, PlaylistEntry};
@@ -8,7 +9,16 @@ use std::time::Duration;
 const PAGE_SIZE: usize = 10;
 const SNIFF_TIMEOUT: Duration = Duration::from_secs(30);
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(40);
+const SITE_TIMEOUT: Duration = Duration::from_secs(40);
 const TASK_TIMEOUT: Duration = Duration::from_secs(20);
+
+struct SiteFilesView {
+    site: String,
+    title: String,
+    subtitle: Option<String>,
+    folder_name: Option<String>,
+    files: Vec<SiteFileItem>,
+}
 
 pub(super) struct State {
     url_input: Entity<InputState>,
@@ -23,6 +33,10 @@ pub(super) struct State {
     inspect_result: Option<InspectResult>,
     selected_format: Option<String>,
     inspect_page: usize,
+    site_seq: u64,
+    site_busy: bool,
+    site_result: Option<SiteFilesView>,
+    site_page: usize,
     status_err: Option<String>,
 }
 
@@ -30,7 +44,7 @@ impl State {
     pub(super) fn new(w: &mut Window, cx: &mut Context<MainView>) -> Self {
         let url_input = cx.new(|cx| {
             InputState::new(w, cx)
-                .placeholder("输入网页地址、m3u8/mpd 直链或视频站点链接（http/https）")
+                .placeholder("输入网页地址、m3u8/mpd 直链或视频/仓库链接（http/https）")
         });
         Self {
             url_input,
@@ -45,6 +59,10 @@ impl State {
             inspect_result: None,
             selected_format: None,
             inspect_page: 0,
+            site_seq: 0,
+            site_busy: false,
+            site_result: None,
+            site_page: 0,
             status_err: None,
         }
     }
@@ -59,10 +77,11 @@ impl MainView {
         let fg = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
         let c = &self.capture;
-        let subtitle = match (c.sniff_busy, c.inspect_busy) {
-            (true, _) => "正在嗅探网页可下载资源...".to_string(),
-            (_, true) => "正在使用 yt-dlp 探测视频与格式信息...".to_string(),
-            _ => "网页媒体嗅探、m3u8/mpd 直链与 yt-dlp 格式/播放列表解析".to_string(),
+        let subtitle = match (c.sniff_busy, c.inspect_busy, c.site_busy) {
+            (true, _, _) => "正在嗅探网页可下载资源...".to_string(),
+            (_, true, _) => "正在使用 yt-dlp 探测视频与格式信息...".to_string(),
+            (_, _, true) => "正在解析站点仓库/发布/合集清单...".to_string(),
+            _ => "网页媒体嗅探、m3u8/mpd 直链、站点解析与 yt-dlp 格式解析".to_string(),
         };
 
         let mut input_box = panel(cx)
@@ -98,6 +117,21 @@ impl MainView {
                         )
                         .icon(LucideIcon::Search)
                         .loading(c.inspect_busy),
+                    )
+                    .child(
+                        btn(
+                            "cap-btn-site",
+                            if c.site_busy {
+                                "解析中..."
+                            } else {
+                                "站点解析"
+                            },
+                            false,
+                            cx,
+                            |s, _w, cx| s.start_site_inspect(cx),
+                        )
+                        .icon(LucideIcon::Globe)
+                        .loading(c.site_busy),
                     )
                     .child(
                         btn(
@@ -142,10 +176,23 @@ impl MainView {
                 ),
             );
         }
+        if let Some(site) = &c.site_result {
+            body = body.child(self.render_site_panel(site, cx));
+        } else if c.site_busy {
+            body = body.child(
+                panel(cx).child(
+                    Label::new("正在等待站点解析返回文件列表...")
+                        .text_sm()
+                        .text_color(muted),
+                ),
+            );
+        }
         if c.sniff_items.is_empty()
             && c.inspect_result.is_none()
+            && c.site_result.is_none()
             && !c.sniff_busy
             && !c.inspect_busy
+            && !c.site_busy
         {
             body = body.child(
                 panel(cx)
@@ -159,7 +206,8 @@ impl MainView {
                         Label::new(
                             "1. 嗅探网页：解析页面中的音视频、m3u8/mpd 与文件链接，下载时自动携带 Referer。\n\
                              2. 直下 m3u8/mpd：直接将流媒体清单或直链加入下载队列。\n\
-                             3. yt-dlp 探测：解析单视频清晰度格式或播放列表条目，按需选择下载。",
+                             3. yt-dlp 探测：解析单视频清晰度格式或播放列表条目，按需选择下载。\n\
+                             4. 站点解析：支持 Hugging Face / GitHub Releases / ModelScope / Bilibili 合集解析，自动带上校验和与镜像。",
                         )
                         .text_xs()
                         .text_color(muted),
@@ -267,7 +315,7 @@ impl MainView {
                     )),
             );
         }
-        box_div.child(self.render_pager(true, cur, pages, c.sniff_items.len(), cx))
+        box_div.child(self.render_pager(0, cur, pages, c.sniff_items.len(), cx))
     }
 
     fn render_inspect_panel(&self, res: &InspectResult, cx: &mut Context<Self>) -> GroupBox {
@@ -429,7 +477,7 @@ impl MainView {
                     ),
             );
         }
-        box_div.child(self.render_pager(false, cur, pages, formats.len(), cx))
+        box_div.child(self.render_pager(1, cur, pages, formats.len(), cx))
     }
 
     fn render_playlist_panel(
@@ -530,58 +578,140 @@ impl MainView {
                     ),
             );
         }
-        box_div.child(self.render_pager(false, cur, pages, entries.len(), cx))
+        box_div.child(self.render_pager(1, cur, pages, entries.len(), cx))
+    }
+
+    fn render_site_panel(&self, site: &SiteFilesView, cx: &mut Context<Self>) -> GroupBox {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let (cur, pages, start, end) = page_bounds(site.files.len(), self.capture.site_page);
+        let all_files = site.files.clone();
+        let all_folder = site.folder_name.clone();
+        let mut box_div = panel(cx).child(
+            line()
+                .justify_between()
+                .child(
+                    line()
+                        .child(Tag::color(ColorName::Blue).small().child(site.site.clone()))
+                        .child(
+                            Label::new(truncate_text(&site.title, 64))
+                                .text_sm()
+                                .font_semibold()
+                                .text_color(fg),
+                        ),
+                )
+                .child(btn(
+                    "cap-site-dl-all",
+                    format!("全部加入下载 ({})", site.files.len()),
+                    true,
+                    cx,
+                    move |s, _w, cx| {
+                        s.enqueue_site_files(all_files.clone(), all_folder.clone(), cx);
+                    },
+                )),
+        );
+        if let Some(sub) = site.subtitle.as_deref().filter(|s| !s.trim().is_empty()) {
+            box_div = box_div.child(Label::new(sub.to_string()).text_xs().text_color(muted));
+        }
+        for (offset, item) in site.files[start..end].iter().enumerate() {
+            let idx = start + offset;
+            let one_item = item.clone();
+            let one_folder = site.folder_name.clone();
+            let mut meta = vec![item.size.map_or_else(|| "大小未知".into(), format_bytes)];
+            if !item.mirrors.is_empty() {
+                meta.push(format!("{} 个镜像", item.mirrors.len()));
+            }
+            if item.checksum.is_some() {
+                meta.push("含校验和".into());
+            }
+            box_div = box_div.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(fg)
+                                    .truncate()
+                                    .child(item.filename.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(muted)
+                                    .truncate()
+                                    .child(meta.join(" · ")),
+                            ),
+                    )
+                    .child(btn(
+                        format!("cap-site-dl-{idx}"),
+                        "加入下载",
+                        true,
+                        cx,
+                        move |s, _w, cx| {
+                            s.enqueue_site_files(vec![one_item.clone()], one_folder.clone(), cx);
+                        },
+                    )),
+            );
+        }
+        box_div.child(self.render_pager(2, cur, pages, site.files.len(), cx))
     }
 
     fn render_pager(
         &self,
-        is_sniff: bool,
+        kind: u8,
         cur: usize,
         pages: usize,
         total: usize,
         cx: &mut Context<Self>,
     ) -> Div {
         let muted = cx.theme().muted_foreground;
-        let prefix = if is_sniff { "cap-sniff" } else { "cap-ins" };
+        let id = match kind {
+            0 => "cap-sniff-pager",
+            1 => "cap-ins-pager",
+            _ => "cap-site-pager",
+        };
         let mut row = line().justify_between().child(
             Label::new(format!("第 {}/{pages} 页 · 共 {total} 项", cur + 1))
                 .text_xs()
                 .text_color(muted),
         );
-        let mut nav = line();
-        if cur > 0 {
-            nav = nav.child(btn(
-                format!("{prefix}-prev"),
-                "上一页",
-                false,
-                cx,
-                move |s, _w, _cx| {
-                    let target = if is_sniff {
-                        &mut s.capture.sniff_page
-                    } else {
-                        &mut s.capture.inspect_page
-                    };
-                    *target = target.saturating_sub(1);
-                },
-            ));
+        if pages > 1 {
+            let weak = cx.entity().downgrade();
+            row = row.child(
+                Pagination::new(id)
+                    .compact()
+                    .small()
+                    .current_page(cur + 1)
+                    .total_pages(pages)
+                    .on_click(move |next_page, _, cx| {
+                        let idx = next_page.saturating_sub(1);
+                        let _ = weak.update(cx, |s, cx| {
+                            match kind {
+                                0 => s.capture.sniff_page = idx,
+                                1 => s.capture.inspect_page = idx,
+                                _ => s.capture.site_page = idx,
+                            }
+                            cx.notify();
+                        });
+                    }),
+            );
         }
-        if cur + 1 < pages {
-            nav = nav.child(btn(
-                format!("{prefix}-next"),
-                "下一页",
-                false,
-                cx,
-                move |s, _w, _cx| {
-                    let target = if is_sniff {
-                        &mut s.capture.sniff_page
-                    } else {
-                        &mut s.capture.inspect_page
-                    };
-                    *target = (*target + 1).min(pages - 1);
-                },
-            ));
-        }
-        row = row.child(nav);
         row
     }
 
@@ -602,8 +732,10 @@ impl MainView {
     fn clear_capture(&mut self) {
         self.capture.sniff_seq = self.capture.sniff_seq.wrapping_add(1);
         self.capture.inspect_seq = self.capture.inspect_seq.wrapping_add(1);
+        self.capture.site_seq = self.capture.site_seq.wrapping_add(1);
         self.capture.sniff_busy = false;
         self.capture.inspect_busy = false;
+        self.capture.site_busy = false;
         self.capture.sniff_source.clear();
         self.capture.sniff_items.clear();
         self.capture.sniff_page = 0;
@@ -611,8 +743,165 @@ impl MainView {
         self.capture.inspect_result = None;
         self.capture.selected_format = None;
         self.capture.inspect_page = 0;
+        self.capture.site_result = None;
+        self.capture.site_page = 0;
         self.capture.status_err = None;
         self.notice = "已清空嗅探与探测结果".into();
+    }
+
+    fn start_site_inspect(&mut self, cx: &mut Context<Self>) {
+        let url = match self.capture_input_url(cx) {
+            Ok(u) => u,
+            Err(msg) => {
+                self.capture.status_err = Some(msg.clone());
+                self.notice = msg;
+                return;
+            }
+        };
+        self.capture.site_seq = self.capture.site_seq.wrapping_add(1);
+        let seq = self.capture.site_seq;
+        self.capture.site_busy = true;
+        self.capture.status_err = None;
+        self.notice = "正在解析站点资源清单...".into();
+        let queued = self.job(move |engine, ui| async move {
+            let outcome: Result<SiteInspectResult, String> = match tokio::time::timeout(
+                SITE_TIMEOUT,
+                dl_engine::site_adapt::inspect_site_url(&engine, &url),
+            )
+            .await
+            {
+                Ok(Ok(res)) => Ok(res),
+                Ok(Err(e)) => Err(sanitize_err(&e.to_string())),
+                Err(_) => Err("站点解析超时（40秒）".into()),
+            };
+            ui.post(move |s, _w, cx| {
+                if s.capture.site_seq != seq {
+                    return;
+                }
+                s.capture.site_busy = false;
+                match outcome {
+                    Ok(SiteInspectResult::Files {
+                        site,
+                        title,
+                        subtitle,
+                        folder_name,
+                        files,
+                    }) => {
+                        let count = files.len();
+                        s.capture.site_result = Some(SiteFilesView {
+                            site: site.clone(),
+                            title,
+                            subtitle,
+                            folder_name,
+                            files,
+                        });
+                        s.capture.site_page = 0;
+                        s.capture.status_err = None;
+                        s.notice = format!("站点解析成功（{site}），共 {count} 个文件");
+                    }
+                    Ok(SiteInspectResult::Playlist {
+                        site,
+                        title,
+                        total_count,
+                        entries,
+                    }) => {
+                        s.capture.site_result = None;
+                        s.capture.inspect_result = Some(InspectResult::Playlist {
+                            title: format!("[{site}] {title}"),
+                            total_count,
+                            entries,
+                        });
+                        s.capture.inspect_page = 0;
+                        s.capture.status_err = None;
+                        s.notice = format!("站点合集解析成功，共 {total_count} 项");
+                    }
+                    Ok(SiteInspectResult::FallbackYtdlp { url: fallback_url }) => {
+                        s.capture.site_result = None;
+                        s.start_inspect(Some(fallback_url), cx);
+                    }
+                    Err(err) => {
+                        s.capture.status_err = Some(format!("站点解析失败：{err}"));
+                        s.notice = "站点解析失败".into();
+                    }
+                }
+            });
+        });
+        if !queued {
+            self.capture.site_busy = false;
+            self.notice = "后台任务繁忙，请稍后再试".into();
+        }
+    }
+
+    fn enqueue_site_files(
+        &mut self,
+        files: Vec<SiteFileItem>,
+        folder_name: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if files.is_empty() {
+            self.notice = "没有可加入下载的文件".into();
+            return;
+        }
+        let base_dir = self.capture_dir(cx);
+        let target_dir = match (base_dir, folder_name) {
+            (Some(base), Some(folder)) => {
+                let rel = Path::new(folder.trim());
+                let mut comps = rel.components();
+                match (comps.next(), comps.next()) {
+                    (Some(std::path::Component::Normal(_)), None) => {
+                        Some(Path::new(&base).join(rel).to_string_lossy().into_owned())
+                    }
+                    _ => Some(base),
+                }
+            }
+            (base, _) => base,
+        };
+        let count = files.len();
+        self.notice = format!("正在加入 {count} 个站点文件...");
+        let queued = self.job(move |engine, ui| async move {
+            let (mut ok, mut fail) = (0usize, 0usize);
+            for f in files {
+                let Ok(valid_url) = validate_http_url(&f.url) else {
+                    fail += 1;
+                    continue;
+                };
+                let mut task = CreateTask::of(valid_url);
+                task.dir.clone_from(&target_dir);
+                if !f.filename.trim().is_empty() {
+                    task.filename = Some(f.filename);
+                }
+                if !f.mirrors.is_empty() {
+                    task.mirrors = Some(f.mirrors);
+                }
+                if !f.headers.is_empty() {
+                    task.headers = Some(f.headers);
+                }
+                if f.checksum.is_some() {
+                    task.checksum = f.checksum;
+                }
+                match tokio::time::timeout(TASK_TIMEOUT, engine.create_task(task)).await {
+                    Ok(Ok(_)) => ok += 1,
+                    _ => fail += 1,
+                }
+            }
+            ui.post(move |s, _w, _cx| {
+                if ok > 0 {
+                    s.capture.status_err = None;
+                    s.notice = if fail == 0 {
+                        format!("已加入 {ok} 个站点文件到下载队列")
+                    } else {
+                        format!("已加入 {ok} 个，失败 {fail} 个")
+                    };
+                    s.resync();
+                    s.go(0);
+                } else {
+                    s.notice = format!("站点文件加入失败（{fail} 个）");
+                }
+            });
+        });
+        if !queued {
+            self.notice = "后台任务繁忙，请稍后再试".into();
+        }
     }
 
     pub(super) fn start_sniff(&mut self, cx: &mut Context<Self>) {

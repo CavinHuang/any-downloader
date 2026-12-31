@@ -10,6 +10,7 @@ mod net;
 mod ops;
 mod popups;
 mod prefs;
+mod remote;
 mod updater;
 use dl_engine::Engine;
 use live::{UiTx, UiUpdate, line, live_page, panel};
@@ -25,7 +26,10 @@ use gpui_kit::component::{
     WindowExt,
     alert::Alert,
     button::{Button, ButtonVariant, ButtonVariants},
+    chart::AreaChart,
     checkbox::Checkbox,
+    clipboard::Clipboard,
+    collapsible::Collapsible,
     description_list::{DescriptionItem, DescriptionList},
     empty::{
         Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant,
@@ -36,8 +40,10 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState, NumberInput},
     kbd::Kbd,
     label::Label,
+    link::Link,
     menu::{ContextMenuExt, PopupMenuItem},
     notification::Notification,
+    pagination::Pagination,
     progress::Progress,
     scroll::{ScrollableElement, Scrollbar},
     separator::Separator,
@@ -122,6 +128,7 @@ struct Config {
     dark: bool,
     bench_secs: u64,
     bench_out: Option<PathBuf>,
+    log_dir: PathBuf,
     started: std::time::Instant,
 }
 
@@ -134,6 +141,7 @@ fn parse_args() -> Config {
         dark: false,
         bench_secs: 0,
         bench_out: None,
+        log_dir: std::env::temp_dir(),
         started: std::time::Instant::now(),
     };
     let mut args = std::env::args().skip(1);
@@ -354,8 +362,11 @@ fn main() {
     if let Some(code) = handle_cli_maintenance() {
         std::process::exit(code);
     }
-    let cfg = parse_args();
+    let mut cfg = parse_args();
     let log_path = make_log_path();
+    if let Some(parent) = log_path.parent() {
+        cfg.log_dir = parent.to_path_buf();
+    }
     append_log(
         &log_path,
         &format!(

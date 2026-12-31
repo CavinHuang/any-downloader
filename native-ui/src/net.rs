@@ -1,4 +1,5 @@
 use super::*;
+use dl_engine::site_adapt::MirrorLatency;
 use dl_net::diag::{SpeedProgress, SpeedTestResult};
 use serde_json::Value;
 use tokio::task::JoinSet;
@@ -56,6 +57,10 @@ pub(super) struct State {
     speed_prog: Option<SpeedProgress>,
     speed_res: Option<SpeedTestResult>,
     speed_err: Option<String>,
+    mirror_busy: bool,
+    mirror_seq: u64,
+    mirrors: Vec<MirrorLatency>,
+    mirror_checked: bool,
 }
 
 impl State {
@@ -289,6 +294,11 @@ fn fmt_phase(p: &str) -> &str {
     }
 }
 
+fn sort_mirror_latencies(mut items: Vec<MirrorLatency>) -> Vec<MirrorLatency> {
+    items.sort_by_key(|m| (m.latency_ms.is_none(), m.latency_ms.unwrap_or(u64::MAX)));
+    items
+}
+
 fn net_desc_list(rows: &[(&str, String)]) -> DescriptionList {
     let mut dl = DescriptionList::horizontal()
         .bordered(false)
@@ -515,13 +525,79 @@ impl MainView {
             }
         }
 
+        let mut mirror_card = panel(cx).child(
+            line()
+                .justify_between()
+                .child(
+                    Label::new("站点加速镜像测速（GitHub / Hugging Face）")
+                        .text_size(px(14.0))
+                        .font_semibold()
+                        .text_color(fg),
+                )
+                .child(
+                    btn(
+                        "net-mirror-probe",
+                        if self.net.mirror_busy {
+                            "检测中..."
+                        } else {
+                            "检测镜像延迟"
+                        },
+                        false,
+                        cx,
+                        |s, _, _| s.net_probe_mirrors(),
+                    )
+                    .icon(LucideIcon::Zap)
+                    .loading(self.net.mirror_busy),
+                ),
+        );
+        if self.net.mirrors.is_empty() {
+            let hint = if self.net.mirror_busy {
+                "正在并发测量各镜像节点延迟..."
+            } else if self.net.mirror_checked {
+                "未返回镜像测速结果，请稍后重试"
+            } else {
+                "按需点击“检测镜像延迟”并发测试 GitHub 与 Hugging Face 镜像节点"
+            };
+            mirror_card = mirror_card.child(Label::new(hint).text_xs().text_color(muted));
+        } else {
+            let border = cx.theme().border;
+            for (i, m) in self.net.mirrors.iter().enumerate() {
+                let (label, color) = match m.latency_ms {
+                    Some(ms) if ms < 300 => (format!("{ms} ms"), ColorName::Green),
+                    Some(ms) if ms < 800 => (format!("{ms} ms"), ColorName::Amber),
+                    Some(ms) => (format!("{ms} ms"), ColorName::Red),
+                    None => ("不可达".to_string(), ColorName::Red),
+                };
+                let mut row = div().flex().items_center().justify_between().gap_2().py_1();
+                if i > 0 {
+                    row = row.border_t_1().border_color(border);
+                }
+                mirror_card = mirror_card.child(
+                    row.child(
+                        line()
+                            .child(Tag::secondary().xsmall().child(m.group.clone()))
+                            .child(
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .text_xs()
+                                    .text_color(fg)
+                                    .truncate()
+                                    .child(m.site.clone()),
+                            ),
+                    )
+                    .child(Tag::color(color).small().child(label)),
+                );
+            }
+        }
+
         let body = div()
             .flex()
             .flex_col()
             .gap_3()
             .child(ip_card)
             .child(svc_card)
-            .child(speed_card);
+            .child(speed_card)
+            .child(mirror_card);
         live_page(
             "网络诊断",
             "按需手动检测出口环境、节点延迟与下载带宽，不自动发起网络请求",
@@ -773,12 +849,62 @@ impl MainView {
             self.notice = "正在取消测速...".into();
         }
     }
+
+    fn net_probe_mirrors(&mut self) {
+        if self.net.mirror_busy {
+            return;
+        }
+        self.net.mirror_seq += 1;
+        let seq = self.net.mirror_seq;
+        self.net.mirror_busy = true;
+        let queued = self.job(move |engine, ui| async move {
+            let res = dl_engine::site_adapt::probe_site_mirrors(&engine).await;
+            let sorted = sort_mirror_latencies(res);
+            ui.post(move |s, _, _| {
+                if s.net.mirror_seq != seq {
+                    return;
+                }
+                s.net.mirror_busy = false;
+                s.net.mirror_checked = true;
+                s.net.mirrors = sorted;
+                s.notice = "镜像延迟检测完成".into();
+            });
+        });
+        if !queued {
+            self.net.mirror_busy = false;
+            self.notice = "后台任务繁忙，请稍后重试".into();
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{fmt_risk, strip_creds};
+    use super::{MirrorLatency, fmt_risk, sort_mirror_latencies, strip_creds};
     use serde_json::json;
+
+    #[test]
+    fn sort_mirror_latencies_orders_fastest_first() {
+        let items = vec![
+            MirrorLatency {
+                site: "down".into(),
+                group: "GitHub".into(),
+                latency_ms: None,
+            },
+            MirrorLatency {
+                site: "slow".into(),
+                group: "GitHub".into(),
+                latency_ms: Some(900),
+            },
+            MirrorLatency {
+                site: "fast".into(),
+                group: "HF".into(),
+                latency_ms: Some(120),
+            },
+        ];
+        let sorted = sort_mirror_latencies(items);
+        let names: Vec<&str> = sorted.iter().map(|m| m.site.as_str()).collect();
+        assert_eq!(names, vec!["fast", "slow", "down"]);
+    }
 
     #[test]
     fn strip_creds_removes_user_and_password() {

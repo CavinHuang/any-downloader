@@ -31,36 +31,20 @@ impl DoneAction {
     }
 }
 
-pub(crate) fn sparkline_curve_points(
-    samples: &[u64],
-    left: f32,
-    top: f32,
-    width: f32,
-    height: f32,
-) -> Vec<(f32, f32)> {
-    if samples.is_empty() || width <= 8.0 || height <= 8.0 {
+pub(crate) fn build_speed_series(samples: &[u64]) -> Vec<(SharedString, f64)> {
+    if samples.is_empty() {
         return Vec::new();
     }
-    let pad_x = 10.0;
-    let pad_top = 8.0;
-    let pad_bottom = 6.0;
-    let x0 = left + pad_x;
-    let inner_w = (width - pad_x * 2.0).max(1.0);
-    let y_top = top + pad_top;
-    let y_bottom = top + height - pad_bottom;
-    let inner_h = (y_bottom - y_top).max(1.0);
-    let peak = samples.iter().copied().max().unwrap_or(0);
-    let y_scale = if peak == 0 { 1.0 } else { peak as f32 * 1.12 };
-    let map_y = |v: u64| y_bottom - (v as f32 / y_scale).clamp(0.0, 1.0) * inner_h;
-
     if samples.len() == 1 {
-        return vec![(x0, y_bottom), (x0 + inner_w, map_y(samples[0]))];
+        return vec![
+            (SharedString::from("0"), 0.0),
+            (SharedString::from("1"), samples[0] as f64),
+        ];
     }
-    let denom = (samples.len() - 1) as f32;
     samples
         .iter()
         .enumerate()
-        .map(|(i, &v)| (x0 + (i as f32 / denom) * inner_w, map_y(v)))
+        .map(|(i, &v)| (SharedString::from((i + 1).to_string()), v as f64))
         .collect()
 }
 
@@ -384,7 +368,11 @@ impl ConfirmPopup {
         });
         let _enter_subs = vec![name_sub, dir_sub];
 
-        cx.observe_keystrokes(|this, ev, w, cx| {
+        let own_win = w.window_handle().window_id();
+        cx.observe_keystrokes(move |this, ev, w, cx| {
+            if w.window_handle().window_id() != own_win {
+                return;
+            }
             if ev.keystroke.key == "escape" {
                 this.cancel(w, cx);
             }
@@ -901,8 +889,16 @@ impl ProgressPopup {
             true
         });
 
-        cx.observe_keystrokes(|this, ev, w, cx| {
+        let own_win = w.window_handle().window_id();
+        cx.observe_keystrokes(move |this, ev, w, cx| {
+            if w.window_handle().window_id() != own_win {
+                return;
+            }
             if ev.keystroke.key == "escape" {
+                if w.has_active_dialog(cx) {
+                    w.close_dialog(cx);
+                    return;
+                }
                 let _ = this.main_view.update(cx, |main, _| {
                     main.popups.progress = None;
                     main.popups.progress_opening = false;
@@ -1048,12 +1044,16 @@ impl ProgressPopup {
             return;
         };
         let dir = rec.dir.clone();
+        let name = rec.name.clone();
         if dir.trim().is_empty() {
             return;
         }
         let _ = self.main_view.update(cx, |main, _| {
             main.job(move |_eng, _ui| async move {
-                let _ = tokio::task::spawn_blocking(move || open::that(&dir)).await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    desktop::reveal_path_blocking(&dir, Some(&name))
+                })
+                .await;
             });
         });
     }
@@ -1119,7 +1119,6 @@ impl Render for ProgressPopup {
         let success = cx.theme().success;
         let danger = cx.theme().danger;
         let track = cx.theme().secondary;
-        let grid_color = cx.theme().chart_grid;
         let view = cx.entity().clone();
         let rec_opt = self.selected_record().cloned();
 
@@ -1272,106 +1271,29 @@ impl Render for ProgressPopup {
                     .map(|hist| {
                         let vals: Vec<u64> = hist.iter().copied().collect();
                         let peak = vals.iter().copied().max().unwrap_or(0);
-                        let accent = primary;
-                        let guide_color = grid_color.opacity(if dark { 0.4 } else { 0.6 });
-                        let fill_color = accent.opacity(if dark { 0.23 } else { 0.14 });
-                        let halo_color = accent.opacity(0.24);
-                        let chart = canvas(
-                            |_, _, _| (),
-                            move |bounds, _, window, _| {
-                                let left = f32::from(bounds.origin.x);
-                                let top = f32::from(bounds.origin.y);
-                                let w = f32::from(bounds.size.width);
-                                let h = f32::from(bounds.size.height);
-                                if w <= 8.0 || h <= 8.0 {
-                                    return;
-                                }
-                                let y_top = top + 8.0;
-                                let y_bottom = top + h - 6.0;
-                                let y_mid = (y_top + y_bottom) * 0.5;
-                                for gy in [y_top, y_mid, y_bottom] {
-                                    let mut g = PathBuilder::stroke(px(1.0));
-                                    g.move_to(point(px(left + 10.0), px(gy)));
-                                    g.line_to(point(px(left + w - 10.0), px(gy)));
-                                    if let Ok(path) = g.build() {
-                                        window.paint_path(path, guide_color);
-                                    }
-                                }
-                                let pts = sparkline_curve_points(&vals, left, top, w, h);
-                                if pts.len() < 2 {
-                                    return;
-                                }
-                                let first = pts[0];
-                                let last = pts[pts.len() - 1];
-
-                                let mut area = PathBuilder::fill();
-                                area.move_to(point(px(first.0), px(y_bottom)));
-                                area.line_to(point(px(first.0), px(first.1)));
-                                for pair in pts.windows(2) {
-                                    let p0 = pair[0];
-                                    let p1 = pair[1];
-                                    let mid_x = (p0.0 + p1.0) * 0.5;
-                                    area.cubic_bezier_to(
-                                        point(px(p1.0), px(p1.1)),
-                                        point(px(mid_x), px(p0.1)),
-                                        point(px(mid_x), px(p1.1)),
-                                    );
-                                }
-                                area.line_to(point(px(last.0), px(y_bottom)));
-                                area.close();
-                                if let Ok(path) = area.build() {
-                                    window.paint_path(path, fill_color);
-                                }
-
-                                let mut stroke = PathBuilder::stroke(px(2.0)).with_style(
-                                    PathStyle::Stroke(StrokeOptions {
-                                        line_width: 2.0,
-                                        line_cap: LineCap::Round,
-                                        line_join: LineJoin::Round,
-                                        ..Default::default()
-                                    }),
-                                );
-                                stroke.move_to(point(px(first.0), px(first.1)));
-                                for pair in pts.windows(2) {
-                                    let p0 = pair[0];
-                                    let p1 = pair[1];
-                                    let mid_x = (p0.0 + p1.0) * 0.5;
-                                    stroke.cubic_bezier_to(
-                                        point(px(p1.0), px(p1.1)),
-                                        point(px(mid_x), px(p0.1)),
-                                        point(px(mid_x), px(p1.1)),
-                                    );
-                                }
-                                if let Ok(path) = stroke.build() {
-                                    window.paint_path(path, accent);
-                                }
-
-                                let (lx, ly) = last;
-                                let halo_r = 5.0;
-                                window.paint_quad(PaintQuad {
-                                    corner_radii: Corners::all(px(halo_r)),
-                                    ..fill(
-                                        Bounds::new(
-                                            point(px(lx - halo_r), px(ly - halo_r)),
-                                            size(px(halo_r * 2.0), px(halo_r * 2.0)),
-                                        ),
-                                        halo_color,
-                                    )
-                                });
-                                let dot_r = 2.8;
-                                window.paint_quad(PaintQuad {
-                                    corner_radii: Corners::all(px(dot_r)),
-                                    ..fill(
-                                        Bounds::new(
-                                            point(px(lx - dot_r), px(ly - dot_r)),
-                                            size(px(dot_r * 2.0), px(dot_r * 2.0)),
-                                        ),
-                                        accent,
-                                    )
-                                });
-                            },
-                        )
-                        .size_full();
+                        let data = build_speed_series(&vals);
+                        let fill_grad = linear_gradient(
+                            180.,
+                            linear_color_stop(primary.opacity(if dark { 0.34 } else { 0.22 }), 0.),
+                            linear_color_stop(primary.opacity(0.02), 1.),
+                        );
+                        let chart = AreaChart::new(data)
+                            .id("pp-speed-area-chart")
+                            .x(|d: &(SharedString, f64)| d.0.clone())
+                            .y(|d: &(SharedString, f64)| d.1)
+                            .name("下载速率")
+                            .stroke(primary)
+                            .fill(fill_grad)
+                            .natural()
+                            .x_axis(false)
+                            .grid(true)
+                            .grid_dashed(false)
+                            .y_tick_count(3)
+                            .y_padding(8.0, 4.0)
+                            .appear(false)
+                            .tooltip_value(|_, _, v| {
+                                SharedString::from(format!("{}/s", fmt_size(v.max(0.0) as u64)))
+                            });
                         div()
                             .flex()
                             .flex_col()
@@ -1394,7 +1316,7 @@ impl Render for ProgressPopup {
                             .child(
                                 div()
                                     .w_full()
-                                    .h(px(58.0))
+                                    .h(px(72.0))
                                     .rounded(px(6.0))
                                     .bg(bg)
                                     .border_1()
@@ -1480,52 +1402,62 @@ impl Render for ProgressPopup {
                                 .child(div().h_full().bg(seg_color).w(relative(frac))),
                         );
                     }
-                    let mut seg_card = panel(cx)
-                        .child(
-                            Label::new(format!(
-                                "分段进度（{} 线程 · 总计 {}）",
-                                rec.segments.len(),
-                                fmt_size(total)
-                            ))
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(muted),
-                        )
-                        .child(map_bar);
-                    if self.show_segments {
-                        for (i, seg) in rec.segments.iter().enumerate() {
-                            let span = seg.end.saturating_sub(seg.start);
-                            let pct = if span > 0 {
-                                (seg.written as f32 / span as f32 * 100.0).min(100.0)
-                            } else {
-                                0.0
-                            };
-                            seg_card = seg_card.child(
+                    let mut seg_rows = div().flex().flex_col().gap_1().pt_2();
+                    for (i, seg) in rec.segments.iter().enumerate() {
+                        let span = seg.end.saturating_sub(seg.start);
+                        let pct = if span > 0 {
+                            (seg.written as f32 / span as f32 * 100.0).min(100.0)
+                        } else {
+                            0.0
+                        };
+                        seg_rows = seg_rows.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .text_size(px(11.0))
+                                .text_color(muted)
+                                .child(format!("#{} · 偏移 {}", i + 1, fmt_size(seg.start)))
+                                .child(format!(
+                                    "{} / {}（{pct:.0}%）",
+                                    fmt_size(seg.written),
+                                    fmt_size(span)
+                                ))
+                                .child(
+                                    div()
+                                        .text_color(if seg.written >= span && span > 0 {
+                                            success
+                                        } else {
+                                            fg
+                                        })
+                                        .child(seg_status_label(rec.status, seg.written, span)),
+                                ),
+                        );
+                    }
+                    let seg_card = panel(cx).child(
+                        Collapsible::new()
+                            .open(self.show_segments)
+                            .motion_id("pp-seg-collapsible")
+                            .child(
                                 div()
                                     .flex()
-                                    .items_center()
-                                    .justify_between()
+                                    .flex_col()
                                     .gap_2()
-                                    .text_size(px(11.0))
-                                    .text_color(muted)
-                                    .child(format!("#{} · 偏移 {}", i + 1, fmt_size(seg.start)))
-                                    .child(format!(
-                                        "{} / {}（{pct:.0}%）",
-                                        fmt_size(seg.written),
-                                        fmt_size(span)
-                                    ))
                                     .child(
-                                        div()
-                                            .text_color(if seg.written >= span && span > 0 {
-                                                success
-                                            } else {
-                                                fg
-                                            })
-                                            .child(seg_status_label(rec.status, seg.written, span)),
-                                    ),
-                            );
-                        }
-                    }
+                                        Label::new(format!(
+                                            "分段进度（{} 线程 · 总计 {}）",
+                                            rec.segments.len(),
+                                            fmt_size(total)
+                                        ))
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(muted),
+                                    )
+                                    .child(map_bar),
+                            )
+                            .content(seg_rows),
+                    );
                     body = body.child(seg_card);
                 }
             } else {
@@ -2045,7 +1977,7 @@ impl MainView {
 
 #[cfg(test)]
 mod tests {
-    use super::{DoneAction, ProgressTargets, fmt_eta, sparkline_curve_points};
+    use super::{DoneAction, ProgressTargets, build_speed_series, fmt_eta};
 
     #[test]
     fn done_action_cycles_cleanly() {
@@ -2055,33 +1987,22 @@ mod tests {
     }
 
     #[test]
-    fn sparkline_curve_points_handles_empty_single_and_peaks() {
-        assert!(sparkline_curve_points(&[], 0.0, 0.0, 200.0, 58.0).is_empty());
-        assert!(sparkline_curve_points(&[100], 0.0, 0.0, 6.0, 58.0).is_empty());
+    fn speed_series_normalizes_empty_single_and_multi() {
+        assert!(build_speed_series(&[]).is_empty());
 
-        let single = sparkline_curve_points(&[100], 10.0, 20.0, 100.0, 58.0);
+        let single = build_speed_series(&[1024]);
         assert_eq!(single.len(), 2);
-        assert!((single[0].0 - 20.0).abs() < 1e-3);
-        assert!((single[0].1 - 72.0).abs() < 1e-3);
-        assert!((single[1].0 - 100.0).abs() < 1e-3);
-        assert!(single[1].1 < single[0].1 && single[1].1 >= 28.0);
+        assert_eq!(single[0].0.as_ref(), "0");
+        assert_eq!(single[0].1, 0.0);
+        assert_eq!(single[1].0.as_ref(), "1");
+        assert_eq!(single[1].1, 1024.0);
 
-        let flat = sparkline_curve_points(&[0, 0, 0], 0.0, 0.0, 100.0, 58.0);
-        assert_eq!(flat.len(), 3);
-        for &(_, y) in &flat {
-            assert!((y - 52.0).abs() < 1e-3);
-        }
-
-        let multi = sparkline_curve_points(&[0, 50, 100, 40], 10.0, 20.0, 200.0, 58.0);
-        assert_eq!(multi.len(), 4);
-        for w in multi.windows(2) {
-            assert!(w[1].0 > w[0].0);
-        }
-        for &(_, y) in &multi {
-            assert!((28.0..=72.0).contains(&y));
-        }
-        assert!(multi[2].1 < multi[1].1 && multi[1].1 < multi[0].1);
-        assert!(multi[3].1 > multi[2].1);
+        let multi = build_speed_series(&[100, 300, 200]);
+        assert_eq!(multi.len(), 3);
+        assert_eq!(multi[0].0.as_ref(), "1");
+        assert_eq!(multi[1].1, 300.0);
+        assert_eq!(multi[2].0.as_ref(), "3");
+        assert_eq!(multi[2].1, 200.0);
     }
 
     #[test]

@@ -83,7 +83,9 @@
         "description_list.label.background": "#f8fafc",
         "description_list.label.foreground": "#64748b",
         "chart.1": "#2563eb",
-        "chart.grid": "#e2e8f0"
+        "chart.grid": "#e2e8f0",
+        "link": "#2563eb",
+        "overlay": "#0f172a40"
       }
     },
     {
@@ -168,7 +170,9 @@
         "description_list.label.background": "#111824",
         "description_list.label.foreground": "#8ea1bd",
         "chart.1": "#3b82f6",
-        "chart.grid": "#253247"
+        "chart.grid": "#253247",
+        "link": "#60a5fa",
+        "overlay": "#00000073"
       }
     }
   ]

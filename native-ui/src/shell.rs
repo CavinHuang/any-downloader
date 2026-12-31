@@ -117,7 +117,9 @@ struct MainView {
     desktop: desktop::State,
     ops: ops::State,
     bridge: bridge::State,
+    remote: remote::State,
     popups: popups::State,
+    log_dir: PathBuf,
     bench: Option<BenchState>,
     tasks: Vec<Item>,
     matched: Vec<usize>,
@@ -329,7 +331,11 @@ impl MainView {
         });
         let _enter_subs = vec![quick_sub, cap_sub];
 
-        cx.observe_keystrokes(|this, ev, _window, cx| {
+        let own_win = window.window_handle().window_id();
+        cx.observe_keystrokes(move |this, ev, _window, cx| {
+            if _window.window_handle().window_id() != own_win {
+                return;
+            }
             let k = &ev.keystroke;
             let ctrl = (k.modifiers.control || k.modifiers.platform) && !k.modifiers.alt;
             if ctrl && k.key.eq_ignore_ascii_case("n") {
@@ -412,7 +418,9 @@ impl MainView {
             desktop: desktop::State::new(window, cx),
             ops: ops::State::new(window, cx),
             bridge: bridge::State::new(window, cx),
+            remote: remote::State::new(window, cx),
             popups: popups::State::new(window.window_handle()),
+            log_dir: cfg.log_dir.clone(),
             bench,
             tasks,
             matched: Vec::new(),
@@ -471,12 +479,14 @@ impl MainView {
                                 }
                                 if s.popups.has_progress() || tick.is_multiple_of(10) {
                                     s.poll(cx);
+                                    s.sync_task_feedback(w, cx);
                                 }
                                 if tick.is_multiple_of(2) {
                                     s.desktop_tick(w, cx);
                                 }
                             } else {
                                 s.poll(cx);
+                                s.sync_task_feedback(w, cx);
                                 s.drain_ui(w, cx);
                                 s.desktop_tick(w, cx);
                             }
@@ -1202,7 +1212,9 @@ impl Render for MainView {
                     .whitespace_nowrap()
                     .text_xs()
                     .text_color(if has_notice { fg } else { muted_fg })
-                    .child(if has_notice {
+                    .child(if warn_notice {
+                        "存在告警提示（见顶部横幅）".to_string()
+                    } else if has_notice {
                         notice
                     } else if self.service.is_some() {
                         let bps = self.records.iter().map(|r| r.bps).sum();

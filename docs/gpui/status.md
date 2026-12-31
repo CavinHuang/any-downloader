@@ -10,7 +10,7 @@
 |D03|Windows 独立预览接入 dl-engine|本地 HTTP 闭环通过，积压与异常退出待补测|U03 七张截图初检通过|
 |D04–05|全功能接入已交付（高级操作/嗅探/HLS/确认流）|C04–05 本地集成 28 项通过，异常强杀与媒体合并全集待补测|U04–05 静态复核无硬性阻断，动态/IME/多 DPI 待补|
 |D06–07|设置持久化/诊断/扩展 HTTP 桥接与桌面集成已交付|本地协议/隔离/注册表未污染已核，跨平台与无闪窗待补|U06 静态复核无硬性阻断，U07 托盘与重连待实测|
-|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（彻底迁移至 `gpui-kit = "=1.2.0"`：`theme.json` + `ThemeRegistry` + `cx.theme()`、单层 `Root`、`GroupBox`/`v_form`/`NumberInput`/`DescriptionList`/`AlertDialog`/`Scrollbar`，零 `Palette`/`Root::new` 残留）|C08–09 Windows 本地全检通过（`native-ui` 46 / 工作区 201）；跨平台 CI 与正式签名待执行|U08–09 彻底 `gpui-kit` 迁移独立 UI 复核 **20/20 通过**（0 阻断）；跨 DPI/IME/macOS/Linux 待测|
+|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（彻底迁移至 `gpui-kit = "=1.2.0"`：`theme.json` + `ThemeRegistry` + `cx.theme()` + `overlay`、单层 `Root`、全量原生组件含 `AreaChart`/`Collapsible`/`Pagination`/`Clipboard`/`Link`，并补齐远程添加/二维码、站点解析/镜像测速、任务栏进度、后台通知、文件定位与多窗口 `Esc` 隔离）|C08–09 Windows 本地全检通过（`native-ui` 50 / 工作区 201）；跨平台 CI 与正式签名待执行|U08–09 独立 UI 复核 **21/21 通过**（0 阻断）；跨 DPI/IME/macOS/Linux 待测|
 
 ## C00 · Codex 独立复核
 
@@ -233,3 +233,29 @@ Antigravity 两条开发线并行交付，Codex 复审后集成。Windows 标题
   - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
   - `.smoke/Anything-GPUI-full-windows-x64.zip`（`16,416,742` bytes）：SHA256 `652763B2EFBC88B4C54073DAA56DAEDCDFD29965A2022122CC4CC663343F17CB`
   - `.smoke/Anything-GPUI-full-screenshots.zip`（20 张 PNG，`1,367,093` bytes）：SHA256 `89572FE78CB182DF4EBC4C23E93FC641EA17E059F58B8337A108C9394E6CBF22`
+
+## 2026-12-31 · 业务能力补齐、剩余 `gpui-kit` 原生组件与多窗口 `Esc` 隔离修复
+
+在 `feature/gpui-0.9` 上补齐 `v0.8.3` 核心业务能力、迁移剩余 `gpui-kit = "=1.2.0"` 原生组件、完成上轮 UI 细节打磨并修复多窗口 `Esc` 误关问题（`crates/dl-*`、`src-tauri/*`、`main` 均未改动，未推送）。
+
+- **新增业务能力与系统集成**：
+  - `native-ui/src/remote.rs`（新）、`Cargo.toml` / `Cargo.lock`、`prefs.rs`、`engine_tests.rs`：接入 `dl-remote`（仅在锁文件增量引入 `dl-remote` 与 `qrcode` 共 +19 行），默认关闭、`Drop` 停服，提供随机 8 位 hex 令牌、重置令牌、SVG 二维码、`Clipboard` 复制地址及持久化（`remote_enabled` / `remote_port` / `remote_token`），并新增 `remote_server_enforces_token_and_enqueues_task` 集成测试。
+  - `native-ui/src/desktop.rs`、`ops.rs`、`shell.rs`、`popups.rs`：补齐文件精准定位（`explorer.exe /select` / `open -R`，拒绝相对目录与路径穿越）、Windows `ITaskbarList3` COM 任务栏进度（桶去重并在 `Drop` 清零释放）、后台完成/失败通知（`Shell_NotifyIconW` `NIF_INFO` + 应用内 toast，`gpui_notify` 默认开启）、`open_logs_dir`（关于页 `打开日志目录`）。
+  - `native-ui/src/capture.rs`、`net.rs`：新增 `站点解析`（复用 `dl_engine::site_adapt::inspect_site_url`，支持 `Files`/`Playlist`/`FallbackYtdlp` 与校验和/镜像/子目录透传）及网络诊断第 4 张卡片 `站点加速镜像测速（GitHub / Hugging Face）`（`probe_site_mirrors` + 排序单测）。
+- **剩余 `gpui-kit = "=1.2.0"` 原生组件与视觉打磨**：
+  - `native-ui/src/popups.rs`：`AreaChart`（`linear_gradient`、`natural()`、`h(px(72.0))`、`appear(false)`、tooltip）替换手写 `canvas`+`PathBuilder` 速率曲线；分段明细改用 `Collapsible`；`speed_series_normalizes_empty_single_and_multi` 替换原 `sparkline_curve_points` 测试。
+  - `native-ui/src/flows.rs`、`capture.rs`、`ops.rs`、`prefs.rs`、`theme.json`、`shell.rs`：接入 `Collapsible`（新建高级选项）、`Pagination`（站点/嗅探分页）、`Clipboard`（SHA-256 与远程地址复制）、`Link`（关于页仓库链接）；`theme.json` 补齐 `"link"` 与 `"overlay"` 遮罩色（浅色 `#0f172a40` / 深色 `#00000073`）；代理禁用态改用 `cx.theme().secondary` 底色，`NumberInput` 收窄至 `108px`，顶部 `Alert::warning` 激活时底栏去重显示 `存在告警提示（见顶部横幅）`。
+- **多窗口 `Esc` 隔离修复**：
+  - `cx.observe_keystrokes` 在 GPUI 中为应用全局监听且回调传入当前聚焦窗口。已在 `MainView`（`shell.rs`）、`ConfirmPopup` 与 `ProgressPopup`（`popups.rs`）中增加 `own_win = window.window_handle().window_id()` 守卫，避免在主窗按 `Esc` 关闭 `AlertDialog` 时误销毁主窗（`ProgressPopup` 同时优先关闭内部活动对话框）。
+- **静态审计、自动化验证与独立 UI 复核**：
+  - 静态残留扫描（`struct Palette|Palette::of|rgb\(p\.|Root::new`）：**0 匹配**；`git diff --check` 通过；`E:\cargo-target\release\anything-native-preview.exe` 构建时间晚于全部修改源文件。
+  - `native-ui`：`cargo +1.100.1 fmt --check`、`rustfmt +1.100.1 --edition 2024 --check src/shell.rs src/list.rs src/flows.rs src/tools.rs src/network.rs`、`cargo +1.100.1 clippy --release --locked --all-targets -- -D warnings` 全部零警告通过；`cargo +1.100.1 test --release --locked` **50 passed, 0 failed, 0 ignored**。
+  - 三套 Windows QA 脚本全部退出码 `0`：`capture.py`（新增 `21-alert-dialog.png`，`AlertDialog` 按 `Esc` 正常关闭且主窗存活、`demo.bin` 逐字节一致）、`qa_popups.py`（`popup-demo.bin` 逐字节一致、主窗全程最小化展示原生 `AreaChart` 58% 曲线、关弹窗不退进程）、`qa_dynamic.py`（`U01`/`U02+U03`/`U06` `max_concurrent=2` 持久化重载、`U07` 双实例锁 CLI 退出码 `2`、SQLite `integrity_check == ok`），全程无 `AnythingGPUIpreview` 注册表残留、日志干净。
+  - 独立只读 UI 审查员 `47f954a6-79f8-40b9-92ea-c6ada1e7d5af` 审阅全部 **21** 张 `.smoke/d04/*.png`（`01`–`21`）：结论 **`PASS（21/21 通过，阻断项：0）`**。
+  - 诚实记录非阻塞建议与未截屏交互态：`09` 关于页 `尚未检查` 位于 `打开日志目录` 右侧可考虑调序；`08` 远程卡片同时显示 `已停止` 标签与 `已关闭` 开关文案；`04`/`13` 第 4 张卡片按钮为描边风格（前 3 张为实心主蓝）；`12`/`16`/`17` 窄输入框单行长路径右边缘轻微裁切与 `20` 菜单间距约 3–4px；二维码 SVG 展开态、多页 `Pagination`、`Collapsible` 展开态及 `Esc` 关闭后过渡画面暂未单独留存截图。
+- **更新后产物与校验和**：
+  - `E:\cargo-target\release\anything-native-preview.exe`（`45,588,992` bytes）：SHA256 `6DAAAD8943FFE5D8C7DBA0EEF76B3C00AF0AAD2ED17804B322BC0D854825443B`
+  - `.smoke/dist/Anything-GPUI-v0.9.0-preview.1-windows-x64.zip`（`16,764,213` bytes）：SHA256 `E05D48D5E3350CA1B1D5DF84360151263B6FDA9A007A48EDA590FDE6587D6C11`
+  - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
+  - `.smoke/Anything-GPUI-full-windows-x64.zip`（`16,764,213` bytes）：SHA256 `E05D48D5E3350CA1B1D5DF84360151263B6FDA9A007A48EDA590FDE6587D6C11`
+  - `.smoke/Anything-GPUI-full-screenshots.zip`（21 张 PNG，`1,535,575` bytes）：SHA256 `2AD98A16D9EE46D55371CD18BA86713D9FC5793B1CB755EAA64014E2B3A50FB9`

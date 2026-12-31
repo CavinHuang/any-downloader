@@ -133,6 +133,10 @@ struct Loaded {
     popup_progress: Option<bool>,
     tray: bool,
     close_to_tray: bool,
+    notify: bool,
+    remote_enabled: bool,
+    remote_port: u16,
+    remote_token: Option<String>,
     bridge_auto: bool,
     bridge_token: Option<String>,
     had_err: bool,
@@ -156,7 +160,10 @@ impl MainView {
             0 => body.child(self.common_tab(cx)),
             1 => body.child(self.proxy_tab(cx)),
             2 => body.child(self.media_tab(cx)),
-            3 => body.child(self.advanced_tab(cx)).child(self.sys_panel(cx)),
+            3 => body
+                .child(self.advanced_tab(cx))
+                .child(self.sys_panel(cx))
+                .child(self.remote_panel(cx)),
             _ => body.child(self.about_tab(cx)),
         };
         if self.prefs.tab < 4 {
@@ -254,6 +261,17 @@ impl MainView {
             let close_to_tray =
                 parse_on_off(get_key(&engine, "gpui_close_to_tray", &mut had_err).await)
                     .unwrap_or(false);
+            let notify =
+                parse_on_off(get_key(&engine, "gpui_notify", &mut had_err).await).unwrap_or(true);
+            let remote_enabled =
+                parse_on_off(get_key(&engine, "remote_enabled", &mut had_err).await)
+                    .unwrap_or(false);
+            let remote_port = get_key(&engine, "remote_port", &mut had_err)
+                .await
+                .and_then(|v| v.trim().parse::<u16>().ok())
+                .filter(|&p| p > 0)
+                .unwrap_or(dl_remote::DEFAULT_PORT);
+            let remote_token = get_key(&engine, "remote_token", &mut had_err).await;
             let bridge_auto =
                 parse_on_off(get_key(&engine, "gpui_bridge_auto", &mut had_err).await)
                     .unwrap_or(false);
@@ -277,6 +295,10 @@ impl MainView {
                 popup_progress,
                 tray,
                 close_to_tray,
+                notify,
+                remote_enabled,
+                remote_port,
+                remote_token,
                 bridge_auto,
                 bridge_token,
                 had_err,
@@ -319,7 +341,13 @@ impl MainView {
                     s.popups.auto_progress = pp;
                 }
                 s.prefs.loaded = true;
-                s.apply_persisted_desktop(data.tray, data.close_to_tray);
+                s.apply_persisted_desktop(data.tray, data.close_to_tray, data.notify);
+                s.apply_persisted_remote(
+                    data.remote_enabled,
+                    data.remote_port,
+                    data.remote_token,
+                    cx,
+                );
                 s.apply_persisted_bridge(data.bridge_auto, data.bridge_token);
                 if data.had_err {
                     s.set_status("部分设置读取失败，已使用默认值");
@@ -541,12 +569,12 @@ impl MainView {
                         .child(
                             line()
                                 .child(field_label("最大并发数", cx))
-                                .child(NumberInput::new(&self.prefs.limit_input).w(px(124.0))),
+                                .child(NumberInput::new(&self.prefs.limit_input).w(px(108.0))),
                         )
                         .child(
                             line()
                                 .child(field_label("单任务分片", cx))
-                                .child(NumberInput::new(&self.prefs.seg_input).w(px(124.0))),
+                                .child(NumberInput::new(&self.prefs.seg_input).w(px(108.0))),
                         ),
                 ),
             )
@@ -604,9 +632,14 @@ impl MainView {
         );
         let is_custom = self.prefs.proxy_mode == "custom";
         let input_wrap = if is_custom {
-            field_input(&self.proxy)
+            div().w_full().min_w_0().child(field_input(&self.proxy))
         } else {
-            Input::new(&self.proxy).disabled(true)
+            div()
+                .w_full()
+                .min_w_0()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().secondary)
+                .child(Input::new(&self.proxy).disabled(true))
         };
         let form = v_form()
             .child(field().label("代理模式").child(modes))
@@ -870,7 +903,14 @@ impl MainView {
                     .label_width(px(80.0))
                     .small()
                     .item("当前版本", format!("v{}", env!("CARGO_PKG_VERSION")), 1)
-                    .item("开源仓库", "CavinHuang/any-downloader", 1),
+                    .child(
+                        DescriptionItem::new("开源仓库").value(
+                            Link::new("about-repo-link")
+                                .href("https://github.com/CavinHuang/any-downloader")
+                                .child("CavinHuang/any-downloader")
+                                .into_any_element(),
+                        ),
+                    ),
             )
             .child(
                 line()
@@ -880,6 +920,33 @@ impl MainView {
                         })
                         .icon(LucideIcon::RefreshCw)
                         .loading(self.prefs.checking),
+                    )
+                    .child(
+                        btn(
+                            "prefs-open-logs",
+                            "打开日志目录",
+                            false,
+                            cx,
+                            |s, _w, _cx| {
+                                let dir = s.log_dir.clone();
+                                s.job(move |_engine, ui| async move {
+                                    let ok = tokio::task::spawn_blocking(move || {
+                                        let _ = std::fs::create_dir_all(&dir);
+                                        open::that(&dir).is_ok()
+                                    })
+                                    .await
+                                    .unwrap_or(false);
+                                    ui.post(move |s, _w, _cx| {
+                                        s.notice = if ok {
+                                            "已打开启动日志目录".into()
+                                        } else {
+                                            "无法打开启动日志目录".into()
+                                        };
+                                    });
+                                });
+                            },
+                        )
+                        .icon(LucideIcon::FolderOpen),
                     )
                     .child(
                         Label::new(self.prefs.latest.clone())

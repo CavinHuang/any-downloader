@@ -1055,3 +1055,66 @@ fn background_settings_defaults_and_bridge_token_persist() {
         );
     });
 }
+
+#[test]
+fn remote_server_enforces_token_and_enqueues_task() {
+    let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let temp = tempfile::tempdir().unwrap();
+    let data_server =
+        Server::start(Source::mem(b"remote-ok".to_vec()), Options::default()).unwrap();
+    let dl_url = data_server.url();
+    let token = "testtok1".to_string();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let engine = Engine::open(&temp.path().join("remote.sqlite"))
+            .await
+            .unwrap();
+        let srv = dl_remote::RemoteServer::start(engine.clone(), port, token.clone())
+            .await
+            .unwrap();
+        let client = reqwest::Client::new();
+
+        let no_tok = client
+            .get(format!("http://127.0.0.1:{port}/"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_tok.status(), reqwest::StatusCode::NOT_FOUND);
+
+        let page = client
+            .get(format!("http://127.0.0.1:{port}/?k={token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(page.status(), reqwest::StatusCode::OK);
+
+        let bad_add = client
+            .post(format!("http://127.0.0.1:{port}/api/add?k=wrong"))
+            .json(&serde_json::json!({ "urls": [dl_url] }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_add.status(), reqwest::StatusCode::NOT_FOUND);
+
+        let add = client
+            .post(format!("http://127.0.0.1:{port}/api/add?k={token}"))
+            .json(&serde_json::json!({ "urls": [dl_url] }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(add.status(), reqwest::StatusCode::OK);
+        let body: serde_json::Value = add.json().await.unwrap();
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["added"], 1);
+
+        let tasks = engine.list_tasks(None).await.unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].url, dl_url);
+        let _ = engine.pause_all().await;
+        srv.stop();
+    });
+    data_server.stop();
+}

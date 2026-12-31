@@ -125,17 +125,10 @@ impl MainView {
                             .child(format!("SHA256: {hash}")),
                     )
                     .child(
-                        btn(
-                            format!("ops-copy-sha-{id}"),
-                            "复制校验和",
-                            false,
-                            cx,
-                            move |s, _w, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(hash_copy.clone()));
-                                s.notice = "已复制 SHA256 校验和".into();
-                            },
-                        )
-                        .small(),
+                        Clipboard::new(format!("ops-copy-sha-{id}"))
+                            .value(hash_copy)
+                            .label("复制校验和")
+                            .small(),
                     ),
             );
         }
@@ -334,21 +327,25 @@ impl MainView {
             return;
         };
         let dir = rec.dir.trim().to_string();
+        let name = Some(rec.name.clone());
         if dir.is_empty() {
             self.notice = "当前任务未记录输出目录".into();
             return;
         }
         let ok = self.job(move |_engine, ui| async move {
             let msg = match tokio::task::spawn_blocking(move || {
-                let path = PathBuf::from(&dir);
-                if !path.is_dir() {
+                if !PathBuf::from(&dir).is_dir() {
                     return Err("目标路径不存在或不是有效目录".to_string());
                 }
-                open::that(&path).map_err(|e| format!("打开目录失败: {}", safe_err(e)))
+                if desktop::reveal_path_blocking(&dir, name.as_deref()) {
+                    Ok(())
+                } else {
+                    Err("打开目录失败".to_string())
+                }
             })
             .await
             {
-                Ok(Ok(())) => "已打开所在目录".into(),
+                Ok(Ok(())) => "已在文件管理器中定位文件/目录".into(),
                 Ok(Err(e)) => e,
                 Err(e) => format!("打开目录异常: {}", safe_err(e)),
             };

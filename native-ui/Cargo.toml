@@ -13,6 +13,7 @@ dl-model = { path = "../crates/dl-model" }
 dl-ipc = { path = "../crates/dl-ipc" }
 dl-net = { path = "../crates/dl-net" }
 dl-ytdlp = { path = "../crates/dl-ytdlp" }
+dl-remote = { path = "../crates/dl-remote" }
 async-channel = "2"
 base64 = "0.22"
 minisign-verify = "0.2.5"
@@ -29,7 +30,7 @@ gpui-kit = "=1.2.0"
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "=0.16.0", default-features = false }
 raw-window-handle = "=0.6.2"
-windows-sys = { version = "=0.60.2", features = ["Win32_Graphics_Dwm", "Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "=0.60.2", features = ["Win32_Graphics_Dwm", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Com"] }
 tray-icon = "0.25.1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 winreg = "0.55"

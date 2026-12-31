@@ -63,8 +63,8 @@
 |---|---|---|
 | `commands::probe_url` | `已实现` | `flows.rs` 链接校验与引擎自动探测 |
 | `commands::inspect_media_url` | `已实现` | `capture.rs` yt-dlp 视频格式与播放列表探测（需本机工具） |
-| `commands::inspect_site_url` | `延期/精简` | 站点专用解析面板暂留待后续迭代（直链与 yt-dlp 已通） |
-| `commands::probe_site_mirrors` | `延期/精简` | 引擎保留多镜像能力，独立镜像测速面板延期 |
+| `commands::inspect_site_url` | `已实现` | `capture.rs` `站点解析` 复用 `dl_engine::site_adapt::inspect_site_url`（支持 HF/GitHub Releases/ModelScope/Bilibili 合集，自动带校验和/镜像与 `Pagination` 分页） |
+| `commands::probe_site_mirrors` | `已实现` | `net.rs` 第 4 张卡片按需并发测速并按快到慢排序（GitHub / Hugging Face 镜像延迟） |
 | `commands::sniff_page_url` | `已实现` | `capture.rs` 真实网页嗅探（中文化类型/来源、携带 Referer） |
 | `commands::search_content` | `延期/精简` | 主窗搜索当前仅过滤任务名称与链接；内容全文检索延期 |
 
@@ -95,17 +95,17 @@
 | `commands::test_service` | `已实现` | `net.rs` 12 项服务单项/批量检测（国内固定直连） |
 | `commands::run_speed_test` | `已实现` | `net.rs` 手动触发多线程带宽测速与实时速率反馈 |
 | `commands::cancel_speed_test` | `已实现` | `net.rs` `CancellationToken` 取消 + `Drop` 自动清理 |
-| `commands::remote_status` | `延期/精简` | `dl-remote` 远程服务控制暂未暴露至预览端（默认关闭） |
-| `commands::set_remote_enabled` | `延期/精简` | 同上 |
+| `commands::remote_status` | `已实现` | `remote.rs` 复用 `dl-remote` 展示运行态、端口、8 位 hex 配对令牌、局域网地址及 SVG 二维码（设置 → 高级） |
+| `commands::set_remote_enabled` | `已实现` | `remote.rs` 默认关闭，按需启停、持久化 `remote_enabled`/`remote_port`/`remote_token`，支持重置令牌并随 `Drop` 关闭 |
 
 ### 1.7 本地文件/目录打开、自启动与系统更新（8 项）
 
 | 原命令 | GPUI 状态 | 对应实现 / 说明 |
 |---|---|---|
-| `commands::reveal_task` | `已实现` | `ops.rs` 打开任务所在目录（独立定位选中文件待增强） |
+| `commands::reveal_task` | `已实现` | `desktop.rs` / `ops.rs` / `popups.rs` Windows 下 `explorer.exe /select` 精准定位成品文件（校验路径防穿越，缺失时回退打开目录） |
 | `commands::open_task` | `延期/精简` | 默认只打开所在目录避免误执行未知下载文件 |
-| `commands::open_logs_dir` | `延期/精简` | 启动日志路径在错误对话框及 README 注明 |
-| `commands::open_external_url` | `延期/精简` | 关于页仅展示仓库与手动检查结果 |
+| `commands::open_logs_dir` | `已实现` | `prefs.rs` 关于页 `打开日志目录` 按钮直接打开本次运行日志目录 |
+| `commands::open_external_url` | `原生替代` | `prefs.rs` 关于页采用原生 `Link` 组件跳转仓库地址 |
 | `commands::get_autostart` | `原生替代` / `跨平台待验` | `desktop.rs` 独立键 `AnythingGPUIpreview`（仅 Windows） |
 | `commands::set_autostart` | `原生替代` / `跨平台待验` | 同上，默认关闭、手动开启 |
 | `commands::check_app_update` | `已实现` | `updater.rs` + `prefs.rs` 关于页按代理手动查询 |
@@ -134,7 +134,7 @@
 
 | 原 Tauri 插件 | GPUI 替代实现 | 状态 |
 |---|---|---|
-| `tauri_plugin_notification` | 底部状态栏 + 独立提示（原生 Toast 待补） | `延期/精简` |
+| `tauri_plugin_notification` | Windows 隐藏态 `Shell_NotifyIconW`（`NIF_INFO`）+ 前台非列表页应用内 `Notification` toast + `gpui_notify` 持久化开关 | `已实现` / `跨平台待验` |
 | `tauri_plugin_opener` | `open = "5"`（仅在 `spawn_blocking` 中打开本地目录） | `已实现` |
 | `tauri_plugin_dialog` | `rfd = "=0.16.0"`（目录/可执行文件/JSON 弹窗） | `已实现` / `跨平台待验` |
 | `tauri_plugin_clipboard_manager` | GPUI 内置 `cx.read_from_clipboard` / `write_to_clipboard` | `已实现` |
@@ -142,6 +142,8 @@
 | `tauri_plugin_process` | `cx.quit()` + `Service::drop` 协作暂停与落盘 | `已实现` |
 | `tauri_plugin_autostart` | `winreg = "0.55"`（隔离键 `AnythingGPUIpreview`） | `原生替代` / `跨平台待验` |
 | `tauri_plugin_single_instance` | `std::fs::File::try_lock` 数据目录 `.lock` 独占锁 | `已实现` |
+
+> **Windows 体验补充**：已接入原生 `ITaskbarList3` COM 任务栏进度条（`desktop.rs`，正常/不确定/暂停状态与 0–100 桶去重），并修复多窗口 `cx.observe_keystrokes` 全局监听导致的 `Esc` 串窗关闭缺陷（按 `WindowId` 隔离）。
 
 ---
 

@@ -494,117 +494,121 @@ impl MainView {
                 parsed.invalid.len()
             )
         };
-        let mut adv = card(cx).child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(Label::new("高级选项").text_sm().font_medium())
-                        .child(
-                            Label::new(format!(
-                                "{} 线程分段 · {}",
-                                self.segments,
-                                if self.flags[11] {
-                                    later_label
-                                } else {
-                                    "立即开始"
-                                }
-                            ))
-                            .text_xs()
-                            .text_color(muted),
-                        ),
-                )
-                .child(btn(
-                    "cr-adv-tgl",
-                    if self.flags[10] { "收起" } else { "展开" },
-                    false,
-                    cx,
-                    |s, _, _| {
-                        s.flags[10] = !s.flags[10];
-                    },
-                )),
-        );
-        if self.flags[10] {
-            if !real {
-                adv = adv.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .pt_2()
-                        .border_t_1()
-                        .border_color(border)
-                        .child(Label::new("分段并发数 (1-32)").text_xs().text_color(muted))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(btn("cr-seg-dec", "-", false, cx, |s, _, _| {
-                                    s.segments = s.segments.saturating_sub(1).max(1);
-                                }))
-                                .child(
-                                    div()
-                                        .px_2()
-                                        .font_family(MONO_FONT)
-                                        .text_xs()
-                                        .font_medium()
-                                        .child(format!("{} 分段", self.segments)),
-                                )
-                                .child(btn("cr-seg-inc", "+", false, cx, |s, _, _| {
-                                    s.segments = (s.segments + 1).min(32);
-                                }))
-                                .child(btn("cr-seg-def", "默认8", false, cx, |s, _, _| {
-                                    s.segments = 8;
-                                })),
-                        ),
-                );
-            }
-            let mut mode_row = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_2();
-            if real {
-                mode_row = mode_row.pt_2().border_t_1().border_color(border);
-            }
-            adv = adv.child(
-                mode_row
-                    .child(Label::new("添加后启动模式").text_xs().text_color(muted))
+        let adv_header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(Label::new("高级选项").text_sm().font_medium())
+                    .child(
+                        Label::new(format!(
+                            "{} 线程分段 · {}",
+                            self.segments,
+                            if self.flags[11] {
+                                later_label
+                            } else {
+                                "立即开始"
+                            }
+                        ))
+                        .text_xs()
+                        .text_color(muted),
+                    ),
+            )
+            .child(btn(
+                "cr-adv-tgl",
+                if self.flags[10] { "收起" } else { "展开" },
+                false,
+                cx,
+                |s, _, _| {
+                    s.flags[10] = !s.flags[10];
+                },
+            ));
+        let mut adv_body = div().flex().flex_col().gap_2().pt_2();
+        if !real {
+            adv_body = adv_body.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(border)
+                    .child(Label::new("分段并发数 (1-32)").text_xs().text_color(muted))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(btn(
-                                "cr-mode-now",
-                                "立即开始",
-                                !self.flags[11],
-                                cx,
-                                |s, _, _| {
-                                    s.flags[11] = false;
-                                },
-                            ))
-                            .child(btn(
-                                "cr-mode-que",
-                                later_label,
-                                self.flags[11],
-                                cx,
-                                |s, _, _| {
-                                    s.flags[11] = true;
-                                },
-                            )),
+                            .child(btn("cr-seg-dec", "-", false, cx, |s, _, _| {
+                                s.segments = s.segments.saturating_sub(1).max(1);
+                            }))
+                            .child(
+                                div()
+                                    .px_2()
+                                    .font_family(MONO_FONT)
+                                    .text_xs()
+                                    .font_medium()
+                                    .child(format!("{} 分段", self.segments)),
+                            )
+                            .child(btn("cr-seg-inc", "+", false, cx, |s, _, _| {
+                                s.segments = (s.segments + 1).min(32);
+                            }))
+                            .child(btn("cr-seg-def", "默认8", false, cx, |s, _, _| {
+                                s.segments = 8;
+                            })),
                     ),
             );
         }
+        let mut mode_row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2();
+        if real {
+            mode_row = mode_row.pt_2().border_t_1().border_color(border);
+        }
+        adv_body = adv_body.child(
+            mode_row
+                .child(Label::new("添加后启动模式").text_xs().text_color(muted))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(btn(
+                            "cr-mode-now",
+                            "立即开始",
+                            !self.flags[11],
+                            cx,
+                            |s, _, _| {
+                                s.flags[11] = false;
+                            },
+                        ))
+                        .child(btn(
+                            "cr-mode-que",
+                            later_label,
+                            self.flags[11],
+                            cx,
+                            |s, _, _| {
+                                s.flags[11] = true;
+                            },
+                        )),
+                ),
+        );
+        let adv = card(cx).child(
+            Collapsible::new()
+                .open(self.flags[10])
+                .motion_id("cr-adv-collapsible")
+                .child(adv_header)
+                .content(adv_body),
+        );
         let mut link_actions = div().flex().flex_wrap().items_center().gap_2();
         if !real {
             link_actions = link_actions.child(btn("cr-sample", "填入示例链接", false, cx, |s, w, cx| {

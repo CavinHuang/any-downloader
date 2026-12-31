@@ -1,6 +1,116 @@
 use super::*;
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TaskbarState {
+    None,
+    Indeterminate,
+    Normal { done: u64, total: u64 },
+    Paused { done: u64, total: u64 },
+}
+
+impl TaskbarState {
+    fn bucket_eq(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::None, Self::None) | (Self::Indeterminate, Self::Indeterminate) => true,
+            (
+                Self::Normal {
+                    done: d1,
+                    total: t1,
+                },
+                Self::Normal {
+                    done: d2,
+                    total: t2,
+                },
+            )
+            | (
+                Self::Paused {
+                    done: d1,
+                    total: t1,
+                },
+                Self::Paused {
+                    done: d2,
+                    total: t2,
+                },
+            ) => {
+                let p1 = if t1 == 0 {
+                    0
+                } else {
+                    (d1.min(t1) as u128 * 100 / t1 as u128) as u64
+                };
+                let p2 = if t2 == 0 {
+                    0
+                } else {
+                    (d2.min(t2) as u128 * 100 / t2 as u128) as u64
+                };
+                p1 == p2
+            }
+            _ => false,
+        }
+    }
+}
+
+pub(crate) fn compute_taskbar_state(records: &[Record]) -> TaskbarState {
+    let mut active = false;
+    let mut active_done = 0u64;
+    let mut active_total = 0u64;
+    let mut all_sized = true;
+    let mut paused_done = 0u64;
+    let mut paused_total = 0u64;
+    for r in records {
+        if r.status == 1 {
+            active = true;
+            if let Some(t) = r.total.filter(|&v| v > 0) {
+                active_done = active_done.saturating_add(r.downloaded.min(t));
+                active_total = active_total.saturating_add(t);
+            } else {
+                all_sized = false;
+            }
+        } else if r.status == 3
+            && let Some(t) = r.total.filter(|&v| v > 0)
+            && r.downloaded > 0
+        {
+            paused_done = paused_done.saturating_add(r.downloaded.min(t));
+            paused_total = paused_total.saturating_add(t);
+        }
+    }
+    if active {
+        if all_sized && active_total > 0 {
+            TaskbarState::Normal {
+                done: active_done,
+                total: active_total,
+            }
+        } else {
+            TaskbarState::Indeterminate
+        }
+    } else if paused_total > 0 {
+        TaskbarState::Paused {
+            done: paused_done,
+            total: paused_total,
+        }
+    } else {
+        TaskbarState::None
+    }
+}
+
+pub(crate) fn reveal_target_path(dir: &str, filename: Option<&str>) -> Option<PathBuf> {
+    let dir_path = Path::new(dir.trim());
+    if !dir_path.is_absolute() {
+        return None;
+    }
+    let name = filename?.trim();
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    let rel = Path::new(name);
+    let mut comps = rel.components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Some(dir_path.join(rel)),
+        _ => None,
+    }
+}
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 enum TrayAction {
@@ -12,6 +122,12 @@ enum TrayAction {
 pub(super) struct State {
     inited: bool,
     tray: Option<platform::TrayHandle>,
+    taskbar: platform::TaskbarHandle,
+    balloon: platform::BalloonHandle,
+    last_taskbar: TaskbarState,
+    notify_enabled: bool,
+    seen_statuses: HashMap<String, usize>,
+    seeded_statuses: bool,
     close_to_tray_armed: Arc<AtomicBool>,
     autostart: bool,
     clip_watch: bool,
@@ -26,6 +142,12 @@ impl State {
         Self {
             inited: false,
             tray: None,
+            taskbar: platform::TaskbarHandle::default(),
+            balloon: platform::BalloonHandle::default(),
+            last_taskbar: TaskbarState::None,
+            notify_enabled: true,
+            seen_statuses: HashMap::new(),
+            seeded_statuses: false,
             close_to_tray_armed: Arc::new(AtomicBool::new(false)),
             autostart: false,
             clip_watch: false,
@@ -198,6 +320,22 @@ impl MainView {
                         })),
                 )
                 .child(
+                    Switch::new("desktop-notify-switch")
+                        .label("下载完成通知")
+                        .checked(d.notify_enabled)
+                        .on_change(cx.listener(|s, checked: &bool, _, cx| {
+                            let on = *checked;
+                            s.desktop.notify_enabled = on;
+                            s.save_setting_kv("gpui_notify", if on { "on" } else { "off" }.into());
+                            s.desktop.status_msg = if on {
+                                "已开启下载完成/失败通知（已自动保存）".into()
+                            } else {
+                                "已关闭下载完成/失败通知（已自动保存）".into()
+                            };
+                            cx.notify();
+                        })),
+                )
+                .child(
                     btn(
                         "desktop-clip-scan",
                         "检测剪贴板",
@@ -255,7 +393,13 @@ impl MainView {
         card
     }
 
-    pub(super) fn apply_persisted_desktop(&mut self, tray: bool, close_to_tray: bool) {
+    pub(super) fn apply_persisted_desktop(
+        &mut self,
+        tray: bool,
+        close_to_tray: bool,
+        notify: bool,
+    ) {
+        self.desktop.notify_enabled = notify;
         if (tray || close_to_tray) && self.desktop.tray.is_none() {
             if let Ok(handle) = platform::create_tray() {
                 self.desktop.tray = Some(handle);
@@ -270,6 +414,50 @@ impl MainView {
             close_to_tray && self.desktop.tray.is_some(),
             Ordering::Release,
         );
+    }
+
+    pub(super) fn sync_task_feedback(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.service.is_none() {
+            return;
+        }
+        let next_tb = compute_taskbar_state(&self.records);
+        if !next_tb.bucket_eq(self.desktop.last_taskbar) {
+            self.desktop.taskbar.apply(w, next_tb);
+            self.desktop.last_taskbar = next_tb;
+        }
+
+        if !self.desktop.seeded_statuses {
+            if !self.records.is_empty() {
+                for r in &self.records {
+                    self.desktop.seen_statuses.insert(r.id.clone(), r.status);
+                }
+                self.desktop.seeded_statuses = true;
+            }
+            return;
+        }
+
+        let hidden = platform::is_window_hidden(w);
+        let mut events: Vec<(String, String, bool)> = Vec::new();
+        for r in &self.records {
+            let prev = self.desktop.seen_statuses.insert(r.id.clone(), r.status);
+            if matches!(prev, Some(1 | 2)) {
+                match r.status {
+                    4 => events.push(("下载完成".into(), r.name.clone(), false)),
+                    5 => events.push(("下载失败".into(), r.name.clone(), true)),
+                    _ => {}
+                }
+            }
+        }
+        if !self.desktop.notify_enabled {
+            return;
+        }
+        for (title, body, is_err) in events {
+            if hidden {
+                self.desktop.balloon.send(w, &title, &body, is_err);
+            } else if self.page != 0 {
+                toast(format!("{title}：{body}"), is_err, w, cx);
+            }
+        }
     }
 
     fn toggle_tray(&mut self) {
@@ -464,19 +652,230 @@ pub(super) fn pick_json_save_blocking() -> Option<PathBuf> {
 
 #[cfg(target_os = "windows")]
 mod platform {
-    use super::{Path, PathBuf, TrayAction, Window};
+    use super::{Path, PathBuf, TaskbarState, TrayAction, Window, reveal_target_path};
     use core::ffi::c_void;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    use std::ptr::null_mut;
     use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
     use tray_icon::{
         Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    };
+    use windows_sys::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        NIF_INFO, NIF_TIP, NIIF_ERROR, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIM_ADD, NIM_DELETE,
+        NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW, TBPF_INDETERMINATE, TBPF_NOPROGRESS,
+        TBPF_NORMAL, TBPF_PAUSED,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         IsIconic, IsWindow, IsWindowVisible, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow,
         ShowWindow,
     };
+    use windows_sys::core::GUID;
     use winreg::RegKey;
     use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
+
+    const CLSID_TASKBAR_LIST: GUID = GUID {
+        data1: 0x56fd_f344,
+        data2: 0xfd6d,
+        data3: 0x11d0,
+        data4: [0x95, 0x8a, 0x00, 0x60, 0x97, 0xc9, 0xa0, 0x90],
+    };
+    const IID_ITASKBAR_LIST3: GUID = GUID {
+        data1: 0xea1a_fb91,
+        data2: 0x9e28,
+        data3: 0x4b86,
+        data4: [0x90, 0xe9, 0x9e, 0x9f, 0x8a, 0x5e, 0xef, 0xaf],
+    };
+
+    #[derive(Default)]
+    pub struct TaskbarHandle {
+        ptr: *mut c_void,
+        init_failed: bool,
+        last_hwnd: Option<*mut c_void>,
+    }
+
+    impl TaskbarHandle {
+        fn ensure(&mut self) -> *mut c_void {
+            if !self.ptr.is_null() {
+                return self.ptr;
+            }
+            if self.init_failed {
+                return null_mut();
+            }
+            // SAFETY: COM apartment init is idempotent per UI thread; we intentionally do not
+            // call CoUninitialize because GPUI/rfd/tray-icon share this thread apartment.
+            unsafe {
+                let _ = CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED as u32);
+                let mut raw: *mut c_void = null_mut();
+                let hr = CoCreateInstance(
+                    &CLSID_TASKBAR_LIST,
+                    null_mut(),
+                    CLSCTX_INPROC_SERVER,
+                    &IID_ITASKBAR_LIST3,
+                    &mut raw,
+                );
+                if hr < 0 || raw.is_null() {
+                    self.init_failed = true;
+                    return null_mut();
+                }
+                let vtbl = *(raw as *const *const *const c_void);
+                let hr_init: extern "system" fn(*mut c_void) -> i32 =
+                    std::mem::transmute(*vtbl.add(3));
+                if hr_init(raw) < 0 {
+                    let release: extern "system" fn(*mut c_void) -> u32 =
+                        std::mem::transmute(*vtbl.add(2));
+                    let _ = release(raw);
+                    self.init_failed = true;
+                    return null_mut();
+                }
+                self.ptr = raw;
+                raw
+            }
+        }
+
+        pub fn apply(&mut self, w: &Window, state: TaskbarState) {
+            let Some(hwnd) = live_hwnd(w) else {
+                return;
+            };
+            let ptr = self.ensure();
+            if ptr.is_null() {
+                return;
+            }
+            self.last_hwnd = Some(hwnd);
+            // SAFETY: `ptr` is an initialized ITaskbarList3 COM pointer on this UI thread, and
+            // `hwnd` passed `IsWindow`. Vtable indices 9/10 match ITaskbarList3 ABI.
+            unsafe {
+                let vtbl = *(ptr as *const *const *const c_void);
+                let set_value: extern "system" fn(*mut c_void, *mut c_void, u64, u64) -> i32 =
+                    std::mem::transmute(*vtbl.add(9));
+                let set_state: extern "system" fn(*mut c_void, *mut c_void, i32) -> i32 =
+                    std::mem::transmute(*vtbl.add(10));
+                match state {
+                    TaskbarState::None => {
+                        let _ = set_state(ptr, hwnd, TBPF_NOPROGRESS);
+                    }
+                    TaskbarState::Indeterminate => {
+                        let _ = set_state(ptr, hwnd, TBPF_INDETERMINATE);
+                    }
+                    TaskbarState::Normal { done, total } => {
+                        let _ = set_state(ptr, hwnd, TBPF_NORMAL);
+                        let _ = set_value(ptr, hwnd, done.min(total), total.max(1));
+                    }
+                    TaskbarState::Paused { done, total } => {
+                        let _ = set_state(ptr, hwnd, TBPF_PAUSED);
+                        let _ = set_value(ptr, hwnd, done.min(total), total.max(1));
+                    }
+                }
+            }
+        }
+    }
+
+    impl Drop for TaskbarHandle {
+        fn drop(&mut self) {
+            if !self.ptr.is_null() {
+                // SAFETY: clears taskbar state if HWND is still live, then releases our COM ref.
+                unsafe {
+                    let vtbl = *(self.ptr as *const *const *const c_void);
+                    if let Some(hwnd) = self.last_hwnd
+                        && IsWindow(hwnd) != 0
+                    {
+                        let set_state: extern "system" fn(*mut c_void, *mut c_void, i32) -> i32 =
+                            std::mem::transmute(*vtbl.add(10));
+                        let _ = set_state(self.ptr, hwnd, TBPF_NOPROGRESS);
+                    }
+                    let release: extern "system" fn(*mut c_void) -> u32 =
+                        std::mem::transmute(*vtbl.add(2));
+                    let _ = release(self.ptr);
+                }
+                self.ptr = null_mut();
+            }
+        }
+    }
+
+    fn copy_wide(dst: &mut [u16], text: &str) {
+        let max_chars = dst.len().saturating_sub(1);
+        for (i, ch) in text.encode_utf16().take(max_chars).enumerate() {
+            dst[i] = ch;
+        }
+    }
+
+    #[derive(Default)]
+    pub struct BalloonHandle {
+        added: bool,
+        hwnd: Option<*mut c_void>,
+    }
+
+    impl BalloonHandle {
+        pub fn send(&mut self, w: &Window, title: &str, body: &str, is_error: bool) {
+            let Some(hwnd) = live_hwnd(w) else {
+                return;
+            };
+            let mut nid = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: hwnd,
+                uID: 2,
+                uFlags: NIF_INFO | NIF_TIP,
+                dwInfoFlags: (if is_error { NIIF_ERROR } else { NIIF_INFO })
+                    | NIIF_RESPECT_QUIET_TIME,
+                ..Default::default()
+            };
+            copy_wide(&mut nid.szTip, "Anything Downloader");
+            copy_wide(&mut nid.szInfoTitle, title);
+            copy_wide(&mut nid.szInfo, body);
+            let msg = if self.added && self.hwnd == Some(hwnd) {
+                NIM_MODIFY
+            } else {
+                NIM_ADD
+            };
+            // SAFETY: `nid` is fully zero-initialized with valid `cbSize` and live `hWnd`.
+            let ok = unsafe { Shell_NotifyIconW(msg, &nid) != 0 };
+            if ok && msg == NIM_ADD {
+                self.added = true;
+                self.hwnd = Some(hwnd);
+            }
+        }
+    }
+
+    impl Drop for BalloonHandle {
+        fn drop(&mut self) {
+            if self.added
+                && let Some(hwnd) = self.hwnd
+            {
+                let nid = NOTIFYICONDATAW {
+                    cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                    hWnd: hwnd,
+                    uID: 2,
+                    ..Default::default()
+                };
+                // SAFETY: deletes the notification icon added by this handle.
+                unsafe {
+                    let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+                }
+                self.added = false;
+            }
+        }
+    }
+
+    pub fn reveal_path_blocking(dir: &str, filename: Option<&str>) -> bool {
+        if let Some(target) = reveal_target_path(dir, filename)
+            && target.exists()
+        {
+            let clean = target.display().to_string().replace('"', "");
+            if Command::new("explorer.exe")
+                .raw_arg(format!("/select,\"{clean}\""))
+                .spawn()
+                .is_ok()
+            {
+                return true;
+            }
+        }
+        let dir_path = Path::new(dir.trim());
+        dir_path.is_dir() && open::that(dir_path).is_ok()
+    }
 
     const ICON_PNG: &[u8] = include_bytes!("../../src-tauri/icons/32x32.png");
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -675,9 +1074,35 @@ mod platform {
 
 #[cfg(not(target_os = "windows"))]
 mod platform {
-    use super::{PathBuf, TrayAction, Window};
+    use super::{Path, PathBuf, TaskbarState, TrayAction, Window, reveal_target_path};
     pub const SUPPORTED: bool = false;
     pub struct TrayHandle;
+    #[derive(Default)]
+    pub struct TaskbarHandle;
+    impl TaskbarHandle {
+        pub fn apply(&mut self, _: &Window, _: TaskbarState) {}
+    }
+    #[derive(Default)]
+    pub struct BalloonHandle;
+    impl BalloonHandle {
+        pub fn send(&mut self, _: &Window, _: &str, _: &str, _: bool) {}
+    }
+    pub fn reveal_path_blocking(dir: &str, filename: Option<&str>) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some(target) = reveal_target_path(dir, filename)
+            && target.exists()
+            && std::process::Command::new("open")
+                .arg("-R")
+                .arg(&target)
+                .spawn()
+                .is_ok()
+        {
+            return true;
+        }
+        let _ = filename;
+        let p = Path::new(dir.trim());
+        p.is_dir() && open::that(p).is_ok()
+    }
     pub fn create_tray() -> Result<TrayHandle, String> {
         Err("当前平台不支持系统托盘".into())
     }
@@ -713,9 +1138,87 @@ mod platform {
     }
 }
 
+pub(super) fn reveal_path_blocking(dir: &str, filename: Option<&str>) -> bool {
+    platform::reveal_path_blocking(dir, filename)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{clip_preview, extract_url};
+    use super::{
+        PathBuf, Record, TaskbarState, clip_preview, compute_taskbar_state, extract_url,
+        reveal_target_path,
+    };
+
+    fn mk_rec(id: &str, status: usize, downloaded: u64, total: Option<u64>) -> Record {
+        Record {
+            id: id.into(),
+            name: "a.bin".into(),
+            url: "https://example.com/a.bin".into(),
+            dir: String::new(),
+            percent: 0,
+            status,
+            phase: String::new(),
+            downloaded,
+            total,
+            bps: 0,
+            priority: 0,
+            error: String::new(),
+            segments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn reveal_target_path_rejects_traversal_and_resolves_clean_file() {
+        let base = if cfg!(windows) {
+            r"C:\Temp\Downloads"
+        } else {
+            "/tmp/downloads"
+        };
+        assert_eq!(
+            reveal_target_path(base, Some("demo.bin")),
+            Some(PathBuf::from(base).join("demo.bin"))
+        );
+        assert!(reveal_target_path("relative/dir", Some("demo.bin")).is_none());
+        assert!(reveal_target_path(base, Some("../evil.exe")).is_none());
+        assert!(reveal_target_path(base, Some("sub/demo.bin")).is_none());
+        assert!(reveal_target_path(base, Some("..")).is_none());
+        assert!(reveal_target_path(base, Some("  ")).is_none());
+        assert!(reveal_target_path(base, None).is_none());
+    }
+
+    #[test]
+    fn compute_taskbar_state_tracks_active_indeterminate_paused_and_idle() {
+        assert_eq!(compute_taskbar_state(&[]), TaskbarState::None);
+        assert_eq!(
+            compute_taskbar_state(&[mk_rec("1", 4, 100, Some(100))]),
+            TaskbarState::None
+        );
+        assert_eq!(
+            compute_taskbar_state(&[
+                mk_rec("1", 1, 50, Some(200)),
+                mk_rec("2", 1, 100, Some(200)),
+            ]),
+            TaskbarState::Normal {
+                done: 150,
+                total: 400
+            }
+        );
+        assert_eq!(
+            compute_taskbar_state(&[mk_rec("1", 1, 50, Some(200)), mk_rec("2", 1, 10, None),]),
+            TaskbarState::Indeterminate
+        );
+        assert_eq!(
+            compute_taskbar_state(&[mk_rec("1", 3, 40, Some(100))]),
+            TaskbarState::Paused {
+                done: 40,
+                total: 100
+            }
+        );
+        assert_eq!(
+            compute_taskbar_state(&[mk_rec("1", 3, 0, Some(100))]),
+            TaskbarState::None
+        );
+    }
 
     #[test]
     fn extract_url_filters_invalid_inputs() {
