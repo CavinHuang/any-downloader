@@ -49,11 +49,11 @@
 
 | 原命令 | GPUI 状态 | 对应实现 / 说明 |
 |---|---|---|
-| `progress::show_progress` | `已实现` | `popups.rs` 独立下载进度弹窗（`640×520`，支持从任务详情页手动打开） |
+| `progress::show_progress` | `已实现` | `popups.rs` 独立下载进度弹窗（`640×560`，含平滑矢量实时速率曲线与完成后动作，支持从浮岛详情卡片手动打开） |
 | `progress::progress_targets` | `已实现` | `popups.rs` `ProgressTargets` 多任务切换标签与终态保持 |
 | `progress::progress_snapshot` | `已实现` | `service.rs` 合并快照与实时速度/字节统计 |
-| `progress::set_progress_rate` | `已实现` | `ops.rs` 下载中单任务实时限速 + `prefs.rs` 全局限速 |
-| `progress::set_progress_completion` | `延期/精简` | 关机/休眠等电源动作暂未迁移至预览端 |
+| `progress::set_progress_rate` | `已实现` | `ops.rs` 下载中单任务实时限速 + `prefs.rs` 全局限速（`KB/s`） |
+| `progress::set_progress_completion` | `部分实现` | `popups.rs` 已支持 `无操作` / `打开目录` / `自动关闭`；关机/休眠等电源动作暂未迁移 |
 | `completed::completed_files` | `已实现` | `flows.rs` 完成页与列表完成筛选 |
 | `completed::dismiss_completed` | `延期/精简` | 合并为主窗导航返回，无独立浮窗关闭队列 |
 

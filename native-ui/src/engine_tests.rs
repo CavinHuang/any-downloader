@@ -1010,3 +1010,48 @@ fn popup_probe_confirm_defer_and_started_progress_segments() {
     assert_eq!(std::fs::read(out.join(&rec.name)).unwrap(), data);
     server.stop();
 }
+
+#[test]
+fn background_settings_defaults_and_bridge_token_persist() {
+    let root = tempfile::tempdir().unwrap();
+    let service = Service::start(root.path().to_owned());
+    run_job(&service, |engine| async move {
+        assert_eq!(engine.get_setting("gpui_tray").await.unwrap(), None);
+        assert_eq!(
+            engine.get_setting("gpui_close_to_tray").await.unwrap(),
+            None
+        );
+        assert_eq!(engine.get_setting("gpui_bridge_auto").await.unwrap(), None);
+        engine
+            .set_setting("gpui_bridge_token", "tok-12345678-90ab-cdef")
+            .await
+            .unwrap();
+        engine.set_setting("gpui_bridge_auto", "on").await.unwrap();
+        engine.set_setting("global_bps", "2097152").await.unwrap();
+    });
+    drop(service);
+
+    let service2 = Service::start(root.path().to_owned());
+    run_job(&service2, |engine| async move {
+        assert_eq!(
+            engine
+                .get_setting("gpui_bridge_token")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("tok-12345678-90ab-cdef")
+        );
+        assert_eq!(
+            engine
+                .get_setting("gpui_bridge_auto")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("on")
+        );
+        assert_eq!(
+            engine.get_setting("global_bps").await.unwrap().as_deref(),
+            Some("2097152")
+        );
+    });
+}

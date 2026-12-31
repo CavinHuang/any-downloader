@@ -10,9 +10,9 @@ const TABS: [(&str, &str); 5] = [
 ];
 const BPS_PRESETS: [(&str, &str, &str); 4] = [
     ("prefs-bps-0", "不限", "0"),
-    ("prefs-bps-1m", "1 MB/s", "1048576"),
-    ("prefs-bps-5m", "5 MB/s", "5242880"),
-    ("prefs-bps-10m", "10 MB/s", "10485760"),
+    ("prefs-bps-1m", "1 MB/s", "1024"),
+    ("prefs-bps-5m", "5 MB/s", "5120"),
+    ("prefs-bps-10m", "10 MB/s", "10240"),
 ];
 const PROXY_MODES: [(&str, &str, &str); 3] = [
     ("prefs-proxy-system", "系统代理", "system"),
@@ -27,6 +27,7 @@ const QUALITIES: [(&str, &str, &str); 4] = [
 ];
 
 pub(super) struct State {
+    pub(super) loaded: bool,
     tab: usize,
     bps: Entity<InputState>,
     yt_dlp: Entity<InputState>,
@@ -46,8 +47,9 @@ pub(super) struct State {
 impl State {
     pub(super) fn new(w: &mut Window, cx: &mut Context<MainView>) -> Self {
         Self {
+            loaded: false,
             tab: 0,
-            bps: cx.new(|cx| InputState::new(w, cx).placeholder("0 表示不限速（单位 B/s）")),
+            bps: cx.new(|cx| InputState::new(w, cx).placeholder("0 表示不限速（单位 KB/s）")),
             yt_dlp: cx
                 .new(|cx| InputState::new(w, cx).placeholder("留空则自动查找 PATH 中的 yt-dlp")),
             ffmpeg: cx
@@ -64,6 +66,13 @@ impl State {
             checking: false,
             latest: "尚未检查".into(),
         }
+    }
+
+    pub(super) fn any_input_focused(&self, w: &Window, cx: &App) -> bool {
+        self.bps.read(cx).focus_handle(cx).is_focused(w)
+            || self.yt_dlp.read(cx).focus_handle(cx).is_focused(w)
+            || self.ffmpeg.read(cx).focus_handle(cx).is_focused(w)
+            || self.quality.read(cx).focus_handle(cx).is_focused(w)
     }
 }
 
@@ -84,6 +93,10 @@ struct Loaded {
     dark: Option<bool>,
     compact: Option<bool>,
     popup_progress: Option<bool>,
+    tray: bool,
+    close_to_tray: bool,
+    bridge_auto: bool,
+    bridge_token: Option<String>,
     had_err: bool,
 }
 
@@ -202,6 +215,15 @@ impl MainView {
             let compact = parse_on_off(get_key(&engine, "gpui_compact", &mut had_err).await);
             let popup_progress =
                 parse_on_off(get_key(&engine, "gpui_popup_progress", &mut had_err).await);
+            let tray =
+                parse_on_off(get_key(&engine, "gpui_tray", &mut had_err).await).unwrap_or(false);
+            let close_to_tray =
+                parse_on_off(get_key(&engine, "gpui_close_to_tray", &mut had_err).await)
+                    .unwrap_or(false);
+            let bridge_auto =
+                parse_on_off(get_key(&engine, "gpui_bridge_auto", &mut had_err).await)
+                    .unwrap_or(false);
+            let bridge_token = get_key(&engine, "gpui_bridge_token", &mut had_err).await;
             let data = Loaded {
                 dir,
                 limit,
@@ -219,6 +241,10 @@ impl MainView {
                 dark,
                 compact,
                 popup_progress,
+                tray,
+                close_to_tray,
+                bridge_auto,
+                bridge_token,
                 had_err,
             };
             ui.post(move |s, w, cx| {
@@ -228,7 +254,7 @@ impl MainView {
                 s.proxy.update(cx, |i, cx| i.set_value(data.proxy, w, cx));
                 s.prefs
                     .bps
-                    .update(cx, |i, cx| i.set_value(data.bps.to_string(), w, cx));
+                    .update(cx, |i, cx| i.set_value(bps_to_kb_display(data.bps), w, cx));
                 s.prefs
                     .yt_dlp
                     .update(cx, |i, cx| i.set_value(data.yt_dlp, w, cx));
@@ -252,6 +278,9 @@ impl MainView {
                 if let Some(pp) = data.popup_progress {
                     s.popups.auto_progress = pp;
                 }
+                s.prefs.loaded = true;
+                s.apply_persisted_desktop(data.tray, data.close_to_tray);
+                s.apply_persisted_bridge(data.bridge_auto, data.bridge_token);
                 if data.had_err {
                     s.set_status("部分设置读取失败，已使用默认值");
                 }
@@ -277,13 +306,12 @@ impl MainView {
             return;
         }
         let raw_bps = self.prefs.bps.read(cx).value().to_string();
-        let bps = if raw_bps.trim().is_empty() {
-            0
-        } else if let Ok(v) = raw_bps.trim().parse::<u64>() {
-            v
-        } else {
-            self.set_status("全局限速必须为非负整数（单位 B/s）");
-            return;
+        let bps = match parse_kb_to_bps(&raw_bps) {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_status(msg);
+                return;
+            }
         };
         let proxy_mode = self.prefs.proxy_mode;
         let raw_proxy = self.proxy.read(cx).value().to_string();
@@ -351,7 +379,7 @@ impl MainView {
                     s.proxy.update(cx, |i, cx| i.set_value(proxy, w, cx));
                     s.prefs
                         .bps
-                        .update(cx, |i, cx| i.set_value(bps.to_string(), w, cx));
+                        .update(cx, |i, cx| i.set_value(bps_to_kb_display(bps), w, cx));
                     s.set_status("设置已保存并生效");
                 } else {
                     s.set_status("保存设置失败，请检查存储权限后重试");
@@ -404,7 +432,12 @@ impl MainView {
             .child(lbl("默认下载目录（绝对路径）", p.muted))
             .child(
                 line()
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.dir)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.dir).small()),
+                    )
                     .children(cfg!(target_os = "windows").then(|| {
                         btn(
                             "prefs-dir-pick",
@@ -479,10 +512,10 @@ impl MainView {
                         |s, _w, _cx| s.segments = (s.segments + 1).min(32),
                     )),
             )
-            .child(lbl("全局限速（B/s，0 为不限）", p.muted))
-            .child(Input::new(&self.prefs.bps))
+            .child(lbl("全局限速（KB/s，0 为不限）", p.muted))
+            .child(Input::new(&self.prefs.bps).small())
             .child(bps_row)
-            .child(lbl("外观（即时生效，点击“保存并应用”持久化）", p.muted))
+            .child(lbl("外观（即时生效并自动保存）", p.muted))
             .child(
                 line()
                     .child(btn(
@@ -507,7 +540,13 @@ impl MainView {
                         self.compact,
                         self.dark,
                         cx,
-                        |s, _w, _cx| s.compact = !s.compact,
+                        |s, _w, _cx| {
+                            s.compact = !s.compact;
+                            s.save_setting_kv(
+                                "gpui_compact",
+                                if s.compact { "on" } else { "off" }.to_string(),
+                            );
+                        },
                     )),
             )
     }
@@ -528,7 +567,10 @@ impl MainView {
         }
         let is_custom = self.prefs.proxy_mode == "custom";
         let input_wrap = if is_custom {
-            div().w_full().min_w_0().child(Input::new(&self.proxy))
+            div()
+                .w_full()
+                .min_w_0()
+                .child(Input::new(&self.proxy).small())
         } else {
             div()
                 .w_full()
@@ -540,7 +582,7 @@ impl MainView {
                         .w_full()
                         .min_w_0()
                         .opacity(0.75)
-                        .child(Input::new(&self.proxy).disabled(true)),
+                        .child(Input::new(&self.proxy).small().disabled(true)),
                 )
         };
         let mut card = panel(p)
@@ -585,7 +627,7 @@ impl MainView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&self.prefs.yt_dlp)),
+                            .child(Input::new(&self.prefs.yt_dlp).small()),
                     )
                     .children(cfg!(target_os = "windows").then(|| {
                         btn(
@@ -625,7 +667,7 @@ impl MainView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&self.prefs.ffmpeg)),
+                            .child(Input::new(&self.prefs.ffmpeg).small()),
                     )
                     .children(cfg!(target_os = "windows").then(|| {
                         btn(
@@ -659,7 +701,7 @@ impl MainView {
                     })),
             )
             .child(lbl("默认媒体画质", p.muted))
-            .child(Input::new(&self.prefs.quality))
+            .child(Input::new(&self.prefs.quality).small())
             .child(qrow)
             .child(
                 line()
@@ -852,6 +894,21 @@ impl MainView {
     }
 }
 
+fn bps_to_kb_display(bps: u64) -> String {
+    (bps / 1024).to_string()
+}
+
+fn parse_kb_to_bps(raw: &str) -> Result<u64, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(0);
+    }
+    trimmed
+        .parse::<u64>()
+        .map(|kb| kb.saturating_mul(1024))
+        .map_err(|_| "全局限速必须为非负整数（单位 KB/s）")
+}
+
 fn lbl(text: impl Into<SharedString>, color: u32) -> Div {
     div().text_xs().text_color(rgb(color)).child(text.into())
 }
@@ -922,7 +979,21 @@ async fn get_key(engine: &Engine, key: &str, had_err: &mut bool) -> Option<Strin
 
 #[cfg(test)]
 mod tests {
-    use super::{norm_conflict, norm_proxy_mode, parse_on_off, validate_proxy};
+    use super::{
+        bps_to_kb_display, norm_conflict, norm_proxy_mode, parse_kb_to_bps, parse_on_off,
+        validate_proxy,
+    };
+
+    #[test]
+    fn kb_to_bps_and_display_roundtrip() {
+        assert_eq!(parse_kb_to_bps("").unwrap(), 0);
+        assert_eq!(parse_kb_to_bps("0").unwrap(), 0);
+        assert_eq!(parse_kb_to_bps("1024").unwrap(), 1_048_576);
+        assert_eq!(bps_to_kb_display(1_048_576), "1024");
+        assert_eq!(bps_to_kb_display(5_242_880), "5120");
+        assert!(parse_kb_to_bps("-5").is_err());
+        assert!(parse_kb_to_bps("abc").is_err());
+    }
 
     #[test]
     fn validate_proxy_enforces_scheme_host_and_no_creds() {

@@ -10,7 +10,7 @@
 |D03|Windows 独立预览接入 dl-engine|本地 HTTP 闭环通过，积压与异常退出待补测|U03 七张截图初检通过|
 |D04–05|全功能接入已交付（高级操作/嗅探/HLS/确认流）|C04–05 本地集成 28 项通过，异常强杀与媒体合并全集待补测|U04–05 静态复核无硬性阻断，动态/IME/多 DPI 待补|
 |D06–07|设置持久化/诊断/扩展 HTTP 桥接与桌面集成已交付|本地协议/隔离/注册表未污染已核，跨平台与无闪窗待补|U06 静态复核无硬性阻断，U07 托盘与重连待实测|
-|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（含独立确认/进度弹窗、4 项 UI 修复、隔离 Tauri 对比与 [检查表](release-checklist.md)）|C08–09 Windows 本地全检通过（`native-ui` 41 / 工作区 201）；跨平台 CI 与正式签名待执行|U08–09 独立确认/进度弹窗与 4 项细节修复复核全部通过；跨 DPI/IME/macOS/Linux 待测|
+|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（含独立确认/进度弹窗、全面 UI/UX 精修、浮岛化详情面板、平滑矢量速率曲线、隔离 Tauri 对比与 [检查表](release-checklist.md)）|C08–09 Windows 本地全检通过（`native-ui` 45 / 工作区 201）；跨平台 CI 与正式签名待执行|U08–09 独立弹窗及全面 UI/UX 精修复核全部通过（4/4）；跨 DPI/IME/macOS/Linux 待测|
 
 ## C00 · Codex 独立复核
 
@@ -163,3 +163,25 @@ Antigravity 两条开发线并行交付，Codex 复审后集成。Windows 标题
   - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
   - `.smoke/Anything-GPUI-full-windows-x64.zip`（`14,979,521` bytes）：SHA256 `CC88E452CEAE3332F7EFD9EDEBE5A8F6C04DD73F959B7CFE6E3B70701DD6FBAD`
   - `.smoke/Anything-GPUI-full-screenshots.zip`（19 张 PNG，`1,106,319` bytes）：SHA256 `7696AF7B7A14990B346EE497A338E7834BF4BE50BBF7D83710B3900BA0565FF1`
+
+## 2026-12-31 · 全面 UI/UX 精修（浮岛化详情面板、平滑矢量速率曲线与交互增强）
+
+在 `feature/gpui-0.9` 上完成全面 UI/UX 精修批次，并按用户反馈将右侧任务详情改为**浮岛化卡片**、将独立进度弹窗“实时速率曲线”由方块柱状图改为真正的**平滑矢量曲线**。未推送，未改动 `main` / 正式版 `v0.8.3`。
+
+- **界面与视觉精修**：
+  - `native-ui/src/main.rs`、`shell.rs`：替换原 5 色块占位图标为官方嵌入 PNG 图标 `128x128.png`（`brand_logo()`）；新增语义红色危险按钮 `btn_danger`；侧栏切换筛选自动收起详情抽屉以恢复全宽列表；根层挂载浮层右键菜单；补齐快捷键 `Ctrl+L`（聚焦快速添加）、`Space`（暂停/恢复）、`Delete`（取消选中）、`Esc`（逐层关闭右键菜单/确认/页面/详情/提示/选择）。
+  - `native-ui/src/list.rs`：新增单步顶部快速添加栏（回车立即下载或唤起确认弹窗）；列表行副标题显示文件大小，已完成行隐藏速度并将主操作改为一键 `打开目录`；支持复选框 `Shift` 范围多选与右键分组浮层菜单（危险操作前加分隔线）；**右侧任务详情改为浮岛化卡片**（四周 12px 画布留白、12px 圆角裁剪 `header`、细边框与 `shadow_lg()` 柔和阴影，与列表卡片底边对齐并微调列表圆角为 `8px`），展开时自动隐藏列表 `速度` 列防止截断。
+  - `native-ui/src/ops.rs`、`flows.rs`、`capture.rs`：扁平化详情操作区、等宽右对齐 `重命名` / `更新链接` 按钮、统一 `.small()` 输入框与 `.overflow_y_scrollbar()` 滚动条。
+  - `native-ui/src/popups.rs`：替换方块柱状图为 GPUI `canvas` + `PathBuilder` 绘制的**平滑三次贝塞尔矢量曲线**（单调水平切线防过冲、半透明蓝色面积填充、三条水平参考线与带光晕实时末端圆点，`SPARK_SAMPLES = 36`）；补齐 `ConfirmPopup` 的 `InputEvent::PressEnter`（兼容 IME）、`ProgressPopup` `完成后` 动作循环（`无操作` / `打开目录` / `自动关闭`）并增高窗口至 `640×560`。
+- **设置持久化与交互体验**：
+  - `native-ui/src/prefs.rs`、`desktop.rs`、`bridge.rs`：全局限速界面统一为 `KB/s`（兼容 SQLite `global_bps`）；托盘与关闭到托盘默认关闭并实时持久化；扩展桥接支持持久化复用随机 UUID 配对令牌、`重置令牌` 及 `启动时自动开启` 开关；`gpui_dark` / `gpui_compact` / `gpui_popup_progress` 实时持久化。
+- **自动化验证与独立 UI 复核**：
+  - `native-ui`：`cargo +1.100.1 fmt --check`、`rustfmt +1.100.1 --edition 2024 --check src/shell.rs`、`cargo +1.100.1 clippy --release --locked --all-targets -- -D warnings` 零警告通过；测试 **45 passed, 0 failed**（新增 `background_settings_defaults_and_bridge_token_persist`、`kb_to_bps_and_display_roundtrip`、`done_action_cycles_cleanly` 及 `sparkline_curve_points_handles_empty_single_and_peaks`）。
+  - 全部 3 个 Windows QA 脚本（`.smoke/d04/capture.py`、`qa_dynamic.py`、`qa_popups.py`）退出码均为 `0`：`demo.bin` 与 `popup-demo.bin` 逐字节校验通过，`popup-demo.bin` 传输中主窗全程保持最小化并抓取 **58%** 平滑波形截图，SQLite 完整性正常，无 `AnythingGPUIpreview` 注册表残留，启动日志干净。
+  - 独立只读 UI 复核（未读取源码）审阅 `01-list-done.png`、`02-details-ops.png`、`18-popup-progress-active.png`、`20-list-context-menu.png`，结论：**全部通过（4/4）**（无阻塞问题；记录两条不构成阻断的微小备注：占位文案末尾省略号与末端光晕贴近右侧内边距）。
+- **更新后产物与校验和**：
+  - `E:\cargo-target\release\anything-native-preview.exe`（`42,639,360` bytes）：SHA256 `5E071BC5238601C6E182590110D38A1BA3A3EEE7FACDBA7325A8829203C565D4`
+  - `.smoke/dist/Anything-GPUI-v0.9.0-preview.1-windows-x64.zip`（`15,620,864` bytes）：SHA256 `3C2E025F7A36BDB7E26DC64EB3A66D454CC15D0866C2B42891D8BE83B5E5981E`
+  - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
+  - `.smoke/Anything-GPUI-full-windows-x64.zip`（`14,759,363` bytes）：SHA256 `D34098F03325E96D586EA20C26DCDD0B4B8D8DFDFA30750D8030CD298AFE0DEA`
+  - `.smoke/Anything-GPUI-full-screenshots.zip`（20 张 PNG，`1,223,556` bytes）：SHA256 `2738EE5466A2DF6749A35643957634FD7C85B67B955DA771210C90D8773A16A9`

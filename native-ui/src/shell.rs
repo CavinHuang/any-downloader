@@ -106,9 +106,13 @@ struct MainView {
     query: String,
     scroll: UniformListScrollHandle,
     input: Entity<InputState>,
+    quick_link: Entity<InputState>,
     link: Entity<InputState>,
     dir: Entity<InputState>,
     proxy: Entity<InputState>,
+    ctx_menu: Option<(usize, Point<Pixels>)>,
+    last_clicked_pos: Option<usize>,
+    _enter_subs: Vec<Subscription>,
     tab: usize,
     flags: [bool; 16],
     limit: usize,
@@ -168,6 +172,47 @@ fn btn(
             cx.notify();
         }))
         .child(label)
+}
+
+fn btn_danger(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    filled: bool,
+    dark: bool,
+    cx: &mut Context<MainView>,
+    action: impl Fn(&mut MainView, &mut Window, &mut Context<MainView>) + 'static,
+) -> Stateful<Div> {
+    let p = Palette::of(dark);
+    let (bg, hover_bg, border, fg) = if filled {
+        (0xdc2626, 0xb91c1c, 0xdc2626, 0xffffff)
+    } else if dark {
+        (p.card, 0x3b1d23, 0x7f1d1d, 0xfca5a5)
+    } else {
+        (p.card, 0xfef2f2, 0xfca5a5, 0xb91c1c)
+    };
+    div()
+        .id(id.into())
+        .h(px(30.0))
+        .px_3()
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(rgb(border))
+        .bg(rgb(bg))
+        .hover(move |s| s.bg(rgb(hover_bg)))
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(fg))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, window, cx| {
+            action(this, window, cx);
+            cx.notify();
+        }))
+        .child(label.into())
 }
 
 impl MainView {
@@ -244,6 +289,9 @@ impl MainView {
         };
 
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索任务名称或链接..."));
+        let quick_link = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("粘贴 HTTP/HTTPS 链接，按回车立即下载...")
+        });
         let link = cx.new(|cx| {
             InputState::new(window, cx).placeholder(if cfg.demo {
                 "输入演示下载链接"
@@ -279,6 +327,22 @@ impl MainView {
             }
         });
 
+        let capture_state = capture::State::new(window, cx);
+        let capture_in = capture_state.url_input().clone();
+        let quick_sub = cx.subscribe_in(&quick_link, window, |this, _, ev: &InputEvent, w, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                this.submit_quick_link(w, cx);
+                cx.notify();
+            }
+        });
+        let cap_sub = cx.subscribe_in(&capture_in, window, |this, _, ev: &InputEvent, _, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                this.start_sniff(cx);
+                cx.notify();
+            }
+        });
+        let _enter_subs = vec![quick_sub, cap_sub];
+
         cx.observe_keystrokes(|this, ev, _window, cx| {
             let k = &ev.keystroke;
             let ctrl = (k.modifiers.control || k.modifiers.platform) && !k.modifiers.alt;
@@ -292,20 +356,47 @@ impl MainView {
                 this.input.read(cx).focus_handle(cx).focus(_window, cx);
                 cx.notify();
             } else if ctrl && k.key.eq_ignore_ascii_case("l") {
-                this.go(1);
-                this.link.read(cx).focus_handle(cx).focus(_window, cx);
+                if this.page != 0 {
+                    this.go(0);
+                }
+                this.quick_link.read(cx).focus_handle(cx).focus(_window, cx);
                 cx.notify();
             } else if k.key == "escape" {
-                if this.confirm.is_some() {
+                if this.ctx_menu.take().is_some() {
+                    cx.notify();
+                } else if this.confirm.is_some() {
                     this.confirm = None;
                 } else if this.page != 0 {
                     this.go(0);
+                } else if this.detail.is_some() {
+                    this.detail = None;
                 } else if !this.notice.is_empty() {
                     this.notice.clear();
                 } else if !this.selected.is_empty() {
                     this.selected.clear();
                 }
                 cx.notify();
+            } else if this.page == 0
+                && !ctrl
+                && !k.modifiers.alt
+                && !this.any_input_focused(_window, cx)
+            {
+                if k.key == "space" {
+                    let target = this.detail.or_else(|| this.selected.iter().next().copied());
+                    if let Some(idx) = target
+                        && let Some(t) = this.tasks.get(idx)
+                    {
+                        if t.status == 1 {
+                            this.control(idx, 3);
+                        } else if matches!(t.status, 2 | 3 | 5 | 6) {
+                            this.control(idx, 1);
+                        }
+                        cx.notify();
+                    }
+                } else if (k.key == "delete" || k.key == "backspace") && !this.selected.is_empty() {
+                    this.confirm = Some(usize::MAX);
+                    cx.notify();
+                }
             }
         })
         .detach();
@@ -329,7 +420,7 @@ impl MainView {
             ui: UiTx(tx),
             replies,
             net: net::State::new(window, cx),
-            capture: capture::State::new(window, cx),
+            capture: capture_state,
             prefs: prefs::State::new(window, cx),
             desktop: desktop::State::new(window, cx),
             ops: ops::State::new(window, cx),
@@ -350,9 +441,13 @@ impl MainView {
             query: String::new(),
             scroll: UniformListScrollHandle::new(),
             input,
+            quick_link,
             link,
             dir,
             proxy,
+            ctx_menu: None,
+            last_clicked_pos: None,
+            _enter_subs,
             tab: 0,
             flags: [
                 true, true, true, false, true, true, false, true, true, true, false, false, false,
@@ -415,6 +510,32 @@ impl MainView {
         self.page = page;
         self.notice.clear();
         self.confirm = None;
+        self.ctx_menu = None;
+    }
+
+    fn save_setting_kv(&mut self, key: &'static str, val: String) {
+        if self.service.is_none() || !self.prefs.loaded {
+            return;
+        }
+        let _ = self.job(move |engine, _ui| async move {
+            let _ = engine.set_setting(key, &val).await;
+        });
+    }
+
+    fn any_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input.read(cx).focus_handle(cx).is_focused(window)
+            || self.quick_link.read(cx).focus_handle(cx).is_focused(window)
+            || self.link.read(cx).focus_handle(cx).is_focused(window)
+            || self.dir.read(cx).focus_handle(cx).is_focused(window)
+            || self.proxy.read(cx).focus_handle(cx).is_focused(window)
+            || self
+                .capture
+                .url_input()
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self.ops.any_input_focused(window, cx)
+            || self.prefs.any_input_focused(window, cx)
     }
 
     fn refresh(&mut self) {
@@ -701,6 +822,7 @@ impl MainView {
         Theme::change(mode, Some(window), cx);
         sync_titlebar_theme(window, dark);
         self.popups.sync_theme(dark, cx);
+        self.save_setting_kv("gpui_dark", if dark { "on" } else { "off" }.to_string());
         cx.notify();
     }
 }
@@ -868,34 +990,11 @@ impl Render for MainView {
                 cx.notify();
             }))
             .child(
-                div()
+                img(brand_logo())
                     .w(px(if tight { 24.0 } else { 28.0 }))
                     .h(px(if tight { 24.0 } else { 28.0 }))
                     .rounded(px(7.0))
-                    .bg(rgb(0x2563eb))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .flex_shrink_0()
-                    .child(
-                        div()
-                            .w(px(2.0))
-                            .h(px(7.0))
-                            .bg(rgb(0xffffff))
-                            .rounded(px(1.0)),
-                    )
-                    .child(div().w(px(10.0)).h(px(2.0)).bg(rgb(0xffffff)))
-                    .child(div().w(px(6.0)).h(px(2.0)).bg(rgb(0xffffff)))
-                    .child(div().w(px(2.0)).h(px(2.0)).bg(rgb(0xffffff)))
-                    .child(
-                        div()
-                            .mt(px(2.0))
-                            .w(px(12.0))
-                            .h(px(2.0))
-                            .rounded(px(1.0))
-                            .bg(rgb(0xbfdbfe)),
-                    ),
+                    .flex_shrink_0(),
             )
             .child(
                 div()
@@ -995,6 +1094,7 @@ impl Render for MainView {
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.filter = idx;
+                        this.detail = None;
                         this.refresh();
                         this.go(0);
                         cx.notify();
@@ -1233,7 +1333,9 @@ impl Render for MainView {
                     .child(format!("进行中 {} · 共 {} 项", counts[1], counts[0])),
             );
 
+        let ctx_overlay = self.render_ctx_menu(_window, &p, cx);
         div()
+            .relative()
             .size_full()
             .font_family("Microsoft YaHei UI")
             .bg(rgb(p.bg))
@@ -1260,5 +1362,6 @@ impl Render for MainView {
                     )
                     .child(status_bar),
             )
+            .children(ctx_overlay)
     }
 }

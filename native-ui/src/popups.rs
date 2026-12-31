@@ -1,8 +1,68 @@
 use super::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_TRACKED_PROGRESS: usize = 32;
+const SPARK_SAMPLES: usize = 36;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum DoneAction {
+    #[default]
+    None,
+    OpenFolder,
+    AutoClose,
+}
+
+impl DoneAction {
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::None => Self::OpenFolder,
+            Self::OpenFolder => Self::AutoClose,
+            Self::AutoClose => Self::None,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::None => "完成后：无操作",
+            Self::OpenFolder => "完成后：打开目录",
+            Self::AutoClose => "完成后：自动关闭",
+        }
+    }
+}
+
+pub(crate) fn sparkline_curve_points(
+    samples: &[u64],
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+) -> Vec<(f32, f32)> {
+    if samples.is_empty() || width <= 8.0 || height <= 8.0 {
+        return Vec::new();
+    }
+    let pad_x = 6.0;
+    let pad_top = 8.0;
+    let pad_bottom = 6.0;
+    let x0 = left + pad_x;
+    let inner_w = (width - pad_x * 2.0).max(1.0);
+    let y_top = top + pad_top;
+    let y_bottom = top + height - pad_bottom;
+    let inner_h = (y_bottom - y_top).max(1.0);
+    let peak = samples.iter().copied().max().unwrap_or(0);
+    let y_scale = if peak == 0 { 1.0 } else { peak as f32 * 1.12 };
+    let map_y = |v: u64| y_bottom - (v as f32 / y_scale).clamp(0.0, 1.0) * inner_h;
+
+    if samples.len() == 1 {
+        return vec![(x0, y_bottom), (x0 + inner_w, map_y(samples[0]))];
+    }
+    let denom = (samples.len() - 1) as f32;
+    samples
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| (x0 + (i as f32 / denom) * inner_w, map_y(v)))
+        .collect()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ProbeInfo {
@@ -302,6 +362,7 @@ pub(super) struct ConfirmPopup {
     submitting: bool,
     error: Option<String>,
     resolved: Arc<AtomicBool>,
+    _enter_subs: Vec<Subscription>,
 }
 
 impl ConfirmPopup {
@@ -362,6 +423,18 @@ impl ConfirmPopup {
             true
         });
 
+        let name_sub = cx.subscribe_in(&name_in, w, |this, _, ev: &InputEvent, w, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                this.submit(false, w, cx);
+            }
+        });
+        let dir_sub = cx.subscribe_in(&dir_in, w, |this, _, ev: &InputEvent, w, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                this.submit(false, w, cx);
+            }
+        });
+        let _enter_subs = vec![name_sub, dir_sub];
+
         cx.observe_keystrokes(|this, ev, w, cx| {
             if ev.keystroke.key == "escape" {
                 this.cancel(w, cx);
@@ -387,6 +460,7 @@ impl ConfirmPopup {
             submitting: false,
             error: None,
             resolved,
+            _enter_subs,
         }
     }
 
@@ -611,12 +685,10 @@ impl Render for ConfirmPopup {
         }
 
         let mut body = div()
-            .id("confirm-popup-body")
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
             .p_4()
             .pb_6()
             .gap_3();
@@ -713,7 +785,7 @@ impl Render for ConfirmPopup {
                             .text_color(rgb(p.muted))
                             .child("文件名（可修改）"),
                     )
-                    .child(Input::new(&self.name_in)),
+                    .child(Input::new(&self.name_in).small()),
             );
         } else {
             let mut list_card = panel(&p).child(
@@ -740,7 +812,12 @@ impl Render for ConfirmPopup {
                 .child(div().text_xs().text_color(rgb(p.muted)).child("保存目录"))
                 .child(
                     line()
-                        .child(div().flex_1().min_w_0().child(Input::new(&self.dir_in)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&self.dir_in).small()),
+                        )
                         .children(cfg!(target_os = "windows").then(|| {
                             popup_btn(
                                 "cp-pick-dir",
@@ -830,7 +907,7 @@ impl Render for ConfirmPopup {
             .flex()
             .flex_col()
             .child(header)
-            .child(body)
+            .child(body.overflow_y_scrollbar().id("confirm-popup-body"))
             .child(footer)
     }
 }
@@ -847,6 +924,9 @@ pub(super) struct ProgressPopup {
     rate_in: Entity<InputState>,
     rate_status: String,
     last_title: String,
+    speed_history: HashMap<String, VecDeque<u64>>,
+    done_action: DoneAction,
+    done_handled: HashSet<String>,
 }
 
 impl ProgressPopup {
@@ -893,6 +973,18 @@ impl ProgressPopup {
         })
         .detach();
 
+        let mut speed_history: HashMap<String, VecDeque<u64>> = HashMap::new();
+        for rec in records.values() {
+            if rec.status == 1 {
+                let mut hist = VecDeque::with_capacity(SPARK_SAMPLES);
+                hist.push_back(0);
+                if rec.bps > 0 {
+                    hist.push_back(rec.bps);
+                }
+                speed_history.insert(rec.id.clone(), hist);
+            }
+        }
+
         let mut popup = Self {
             main_window,
             main_view,
@@ -905,6 +997,9 @@ impl ProgressPopup {
             rate_in,
             rate_status: String::new(),
             last_title: String::new(),
+            speed_history,
+            done_action: DoneAction::None,
+            done_handled: HashSet::new(),
         };
         popup.refresh_title(w);
         popup
@@ -942,6 +1037,35 @@ impl ProgressPopup {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        for rec in records.values() {
+            if rec.status == 1 {
+                let hist = self.speed_history.entry(rec.id.clone()).or_default();
+                if hist.is_empty() && rec.bps > 0 {
+                    hist.push_back(0);
+                }
+                if hist.len() >= SPARK_SAMPLES {
+                    hist.pop_front();
+                }
+                hist.push_back(rec.bps);
+            }
+        }
+        let mut auto_open_dir: Option<String> = None;
+        let mut auto_close = false;
+        if let Some(sel) = targets.selected.as_deref()
+            && let Some(rec) = records.get(sel)
+            && rec.status == 4
+            && self.done_handled.insert(rec.id.clone())
+        {
+            match self.done_action {
+                DoneAction::OpenFolder if !rec.dir.trim().is_empty() => {
+                    auto_open_dir = Some(rec.dir.clone());
+                }
+                DoneAction::AutoClose => {
+                    auto_close = true;
+                }
+                _ => {}
+            }
+        }
         self.targets = targets;
         self.records = records;
         if let Some(rec) = self.selected_record()
@@ -951,6 +1075,17 @@ impl ProgressPopup {
             self.tab = 0;
         }
         self.refresh_title(w);
+        if let Some(dir) = auto_open_dir {
+            let _ = self.main_view.update(cx, |main, _| {
+                main.job(move |_eng, _ui| async move {
+                    let _ = tokio::task::spawn_blocking(move || open::that(&dir)).await;
+                });
+            });
+        }
+        if auto_close {
+            self.close_popup(w, cx);
+            return;
+        }
         cx.notify();
     }
 
@@ -1152,12 +1287,10 @@ impl Render for ProgressPopup {
             .child(tabs);
 
         let mut body = div()
-            .id("progress-popup-body")
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
             .p_4()
             .pb_6()
             .gap_3();
@@ -1228,36 +1361,177 @@ impl Render for ProgressPopup {
                     1 => p.active_bar,
                     _ => p.idle_bar,
                 };
-                let prog_card = panel(&p).child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex_1()
-                                .h(px(14.0))
-                                .rounded(px(7.0))
-                                .bg(rgb(p.track))
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .rounded(px(7.0))
-                                        .bg(rgb(bar_color))
-                                        .w(relative(rec.percent as f32 / 100.0)),
-                                ),
+                let spark_el = (rec.status == 1)
+                    .then(|| self.speed_history.get(&rec.id))
+                    .flatten()
+                    .filter(|h| !h.is_empty())
+                    .map(|hist| {
+                        let vals: Vec<u64> = hist.iter().copied().collect();
+                        let peak = vals.iter().copied().max().unwrap_or(0);
+                        let accent = p.active_bar;
+                        let border_color = p.border;
+                        let chart = canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                let left = f32::from(bounds.origin.x);
+                                let top = f32::from(bounds.origin.y);
+                                let w = f32::from(bounds.size.width);
+                                let h = f32::from(bounds.size.height);
+                                if w <= 8.0 || h <= 8.0 {
+                                    return;
+                                }
+                                let y_top = top + 8.0;
+                                let y_bottom = top + h - 6.0;
+                                let y_mid = (y_top + y_bottom) * 0.5;
+                                let guide_color =
+                                    rgba((border_color << 8) | if dark { 0x66 } else { 0x99 });
+                                for gy in [y_top, y_mid, y_bottom] {
+                                    let mut g = PathBuilder::stroke(px(1.0));
+                                    g.move_to(point(px(left + 6.0), px(gy)));
+                                    g.line_to(point(px(left + w - 6.0), px(gy)));
+                                    if let Ok(path) = g.build() {
+                                        window.paint_path(path, guide_color);
+                                    }
+                                }
+                                let pts = sparkline_curve_points(&vals, left, top, w, h);
+                                if pts.len() < 2 {
+                                    return;
+                                }
+                                let first = pts[0];
+                                let last = pts[pts.len() - 1];
+
+                                let mut area = PathBuilder::fill();
+                                area.move_to(point(px(first.0), px(y_bottom)));
+                                area.line_to(point(px(first.0), px(first.1)));
+                                for pair in pts.windows(2) {
+                                    let p0 = pair[0];
+                                    let p1 = pair[1];
+                                    let mid_x = (p0.0 + p1.0) * 0.5;
+                                    area.cubic_bezier_to(
+                                        point(px(p1.0), px(p1.1)),
+                                        point(px(mid_x), px(p0.1)),
+                                        point(px(mid_x), px(p1.1)),
+                                    );
+                                }
+                                area.line_to(point(px(last.0), px(y_bottom)));
+                                area.close();
+                                if let Ok(path) = area.build() {
+                                    let fill_alpha = if dark { 0x3a } else { 0x24 };
+                                    window.paint_path(path, rgba((accent << 8) | fill_alpha));
+                                }
+
+                                let mut stroke = PathBuilder::stroke(px(2.0)).with_style(
+                                    PathStyle::Stroke(StrokeOptions {
+                                        line_width: 2.0,
+                                        line_cap: LineCap::Round,
+                                        line_join: LineJoin::Round,
+                                        ..Default::default()
+                                    }),
+                                );
+                                stroke.move_to(point(px(first.0), px(first.1)));
+                                for pair in pts.windows(2) {
+                                    let p0 = pair[0];
+                                    let p1 = pair[1];
+                                    let mid_x = (p0.0 + p1.0) * 0.5;
+                                    stroke.cubic_bezier_to(
+                                        point(px(p1.0), px(p1.1)),
+                                        point(px(mid_x), px(p0.1)),
+                                        point(px(mid_x), px(p1.1)),
+                                    );
+                                }
+                                if let Ok(path) = stroke.build() {
+                                    window.paint_path(path, rgb(accent));
+                                }
+
+                                let (lx, ly) = last;
+                                let halo_r = 5.0;
+                                window.paint_quad(PaintQuad {
+                                    corner_radii: Corners::all(px(halo_r)),
+                                    ..fill(
+                                        Bounds::new(
+                                            point(px(lx - halo_r), px(ly - halo_r)),
+                                            size(px(halo_r * 2.0), px(halo_r * 2.0)),
+                                        ),
+                                        rgba((accent << 8) | 0x3c),
+                                    )
+                                });
+                                let dot_r = 2.8;
+                                window.paint_quad(PaintQuad {
+                                    corner_radii: Corners::all(px(dot_r)),
+                                    ..fill(
+                                        Bounds::new(
+                                            point(px(lx - dot_r), px(ly - dot_r)),
+                                            size(px(dot_r * 2.0), px(dot_r * 2.0)),
+                                        ),
+                                        rgb(accent),
+                                    )
+                                });
+                            },
                         )
-                        .child(
-                            div()
-                                .w(px(44.0))
-                                .text_right()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.fg))
-                                .child(format!("{}%", rec.percent)),
-                        ),
-                );
+                        .size_full();
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .pt(px(6.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(p.muted))
+                                    .child("实时速率曲线")
+                                    .child(format!(
+                                        "当前 {}/s · 峰值 {}/s",
+                                        fmt_size(rec.bps),
+                                        fmt_size(peak)
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(58.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgb(p.bg))
+                                    .border_1()
+                                    .border_color(rgb(p.border))
+                                    .overflow_hidden()
+                                    .child(chart),
+                            )
+                    });
+                let prog_card = panel(&p)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .h(px(14.0))
+                                    .rounded(px(7.0))
+                                    .bg(rgb(p.track))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .rounded(px(7.0))
+                                            .bg(rgb(bar_color))
+                                            .w(relative(rec.percent as f32 / 100.0)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w(px(44.0))
+                                    .text_right()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.fg))
+                                    .child(format!("{}%", rec.percent)),
+                            ),
+                    )
+                    .children(spark_el);
                 body = body.child(metric_card).child(prog_card);
 
                 if !rec.error.is_empty() {
@@ -1387,7 +1661,12 @@ impl Render for ProgressPopup {
                         .child(preset_row)
                         .child(
                             line()
-                                .child(div().flex_1().min_w_0().child(Input::new(&self.rate_in)))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(Input::new(&self.rate_in).small()),
+                                )
                                 .child(popup_btn(
                                     "pp-rate-apply",
                                     "应用 KB/s",
@@ -1433,19 +1712,37 @@ impl Render for ProgressPopup {
 
         let v_main = view.clone();
         let v_seg = view.clone();
-        let mut left_actions = div().flex().items_center().gap_2().child(popup_btn(
-            "pp-open-main",
-            "打开主界面",
-            false,
-            false,
-            dark,
-            move |_, cx| {
-                let main_w = v_main.read(cx).open_main_window();
-                let _ = main_w.update(cx, |_, w, _| {
-                    desktop::show_window_raw(w);
-                });
-            },
-        ));
+        let v_done = view.clone();
+        let mut left_actions = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(popup_btn(
+                "pp-open-main",
+                "打开主界面",
+                false,
+                false,
+                dark,
+                move |_, cx| {
+                    let main_w = v_main.read(cx).open_main_window();
+                    let _ = main_w.update(cx, |_, w, _| {
+                        desktop::show_window_raw(w);
+                    });
+                },
+            ))
+            .child(popup_btn(
+                "pp-done-action",
+                self.done_action.label(),
+                self.done_action != DoneAction::None,
+                false,
+                dark,
+                move |_, cx| {
+                    v_done.update(cx, |s, cx| {
+                        s.done_action = s.done_action.next();
+                        cx.notify();
+                    });
+                },
+            ));
         if self.tab == 0 && rec_opt.as_ref().is_some_and(|r| !r.segments.is_empty()) {
             left_actions = left_actions.child(popup_btn(
                 "pp-toggle-seg",
@@ -1648,7 +1945,7 @@ impl Render for ProgressPopup {
             .flex()
             .flex_col()
             .child(top)
-            .child(body)
+            .child(body.overflow_y_scrollbar().id("progress-popup-body"))
             .child(footer)
     }
 }
@@ -1818,8 +2115,8 @@ impl MainView {
         let targets = self.popups.targets.clone();
         let records = self.tracked_records_snapshot();
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(640.0), px(520.0)), cx)),
-            window_min_size: Some(size(px(500.0), px(380.0))),
+            window_bounds: Some(WindowBounds::centered(None, size(px(640.0), px(560.0)), cx)),
+            window_min_size: Some(size(px(500.0), px(400.0))),
             focus: raise,
             show: true,
             ..WindowOptions::default()
@@ -1870,7 +2167,44 @@ impl MainView {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProgressTargets, fmt_eta};
+    use super::{DoneAction, ProgressTargets, fmt_eta, sparkline_curve_points};
+
+    #[test]
+    fn done_action_cycles_cleanly() {
+        assert_eq!(DoneAction::None.next(), DoneAction::OpenFolder);
+        assert_eq!(DoneAction::OpenFolder.next(), DoneAction::AutoClose);
+        assert_eq!(DoneAction::AutoClose.next(), DoneAction::None);
+    }
+
+    #[test]
+    fn sparkline_curve_points_handles_empty_single_and_peaks() {
+        assert!(sparkline_curve_points(&[], 0.0, 0.0, 200.0, 58.0).is_empty());
+        assert!(sparkline_curve_points(&[100], 0.0, 0.0, 6.0, 58.0).is_empty());
+
+        let single = sparkline_curve_points(&[100], 10.0, 20.0, 100.0, 58.0);
+        assert_eq!(single.len(), 2);
+        assert!((single[0].0 - 16.0).abs() < 1e-3);
+        assert!((single[0].1 - 72.0).abs() < 1e-3);
+        assert!((single[1].0 - 104.0).abs() < 1e-3);
+        assert!(single[1].1 < single[0].1 && single[1].1 >= 28.0);
+
+        let flat = sparkline_curve_points(&[0, 0, 0], 0.0, 0.0, 100.0, 58.0);
+        assert_eq!(flat.len(), 3);
+        for &(_, y) in &flat {
+            assert!((y - 52.0).abs() < 1e-3);
+        }
+
+        let multi = sparkline_curve_points(&[0, 50, 100, 40], 10.0, 20.0, 200.0, 58.0);
+        assert_eq!(multi.len(), 4);
+        for w in multi.windows(2) {
+            assert!(w[1].0 > w[0].0);
+        }
+        for &(_, y) in &multi {
+            assert!((28.0..=72.0).contains(&y));
+        }
+        assert!(multi[2].1 < multi[1].1 && multi[1].1 < multi[0].1);
+        assert!(multi[3].1 > multi[2].1);
+    }
 
     #[test]
     fn progress_targets_track_select_and_replace_finished() {

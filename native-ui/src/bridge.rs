@@ -25,6 +25,8 @@ pub(crate) struct PendingBatch {
 pub(super) struct State {
     server: Option<HttpBridgeServer>,
     token: Option<String>,
+    pub(super) persisted_token: Option<String>,
+    pub(super) auto_start: bool,
     starting: bool,
     epoch: u64,
     active_epoch: Arc<AtomicU64>,
@@ -38,6 +40,8 @@ impl State {
         Self {
             server: None,
             token: None,
+            persisted_token: None,
+            auto_start: false,
             starting: false,
             epoch: 0,
             active_epoch: Arc::new(AtomicU64::new(0)),
@@ -294,18 +298,39 @@ impl MainView {
             ));
         }
         if let Some(tok) = self.bridge.token.clone() {
-            actions = actions.child(btn(
-                "ext-copy",
-                "复制令牌",
-                true,
-                self.dark,
-                cx,
-                move |s, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(tok.clone()));
-                    s.notice = "已复制扩展令牌".into();
-                },
-            ));
+            actions = actions
+                .child(btn(
+                    "ext-copy",
+                    "复制令牌",
+                    true,
+                    self.dark,
+                    cx,
+                    move |s, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(tok.clone()));
+                        s.notice = "已复制扩展令牌".into();
+                    },
+                ))
+                .child(btn(
+                    "ext-reset-tok",
+                    "重置令牌",
+                    false,
+                    self.dark,
+                    cx,
+                    |s, _, _| s.reset_bridge_token(),
+                ));
         }
+        actions = actions.child(btn(
+            "ext-auto-toggle",
+            if self.bridge.auto_start {
+                "启动时自动开启：已开启"
+            } else {
+                "启动时自动开启：未开启"
+            },
+            self.bridge.auto_start,
+            self.dark,
+            cx,
+            |s, _, _| s.toggle_bridge_auto(),
+        ));
         if running {
             actions = actions.child(btn(
                 "ext-refresh",
@@ -521,6 +546,63 @@ impl MainView {
         card
     }
 
+    pub(super) fn apply_persisted_bridge(&mut self, auto_start: bool, token: Option<String>) {
+        self.bridge.auto_start = auto_start;
+        self.bridge.persisted_token = token.filter(|t| t.trim().len() >= 16);
+        if auto_start && self.bridge.server.is_none() && !self.bridge.starting {
+            self.start_bridge();
+        }
+    }
+
+    pub(super) fn toggle_bridge_auto(&mut self) {
+        self.bridge.auto_start = !self.bridge.auto_start;
+        let on = self.bridge.auto_start;
+        self.save_setting_kv(
+            "gpui_bridge_auto",
+            if on { "on" } else { "off" }.to_string(),
+        );
+        self.notice = if on {
+            "已开启：下次启动将自动开启扩展桥接（已自动保存）"
+        } else {
+            "已关闭启动时自动开启扩展桥接（已自动保存）"
+        }
+        .into();
+    }
+
+    pub(super) fn reset_bridge_token(&mut self) {
+        let fresh = Uuid::new_v4().to_string();
+        self.bridge.persisted_token = Some(fresh.clone());
+        self.save_setting_kv("gpui_bridge_token", fresh);
+        let was_running = self.bridge.server.is_some();
+        if was_running {
+            self.stop_bridge();
+            self.start_bridge();
+            self.notice = "已重置并保存新配对令牌，桥接已重启".into();
+        } else {
+            self.notice = "已生成并保存新配对令牌".into();
+        }
+    }
+
+    pub(super) fn quick_confirm_url(&mut self, raw_url: &str, cx: &mut Context<Self>) -> bool {
+        let batch = BrowserBatch {
+            downloads: vec![CreateTask::of(raw_url.trim())],
+            ..Default::default()
+        };
+        let pending = match validate_batch(batch) {
+            Ok(p) => p,
+            Err(msg) => {
+                self.notice = msg;
+                return false;
+            }
+        };
+        if self.bridge.pending.len() >= MAX_PENDING {
+            self.bridge.pending.remove(0);
+        }
+        self.bridge.pending.push(pending);
+        self.open_confirm_popup(cx);
+        true
+    }
+
     fn start_bridge(&mut self) {
         if self.bridge.server.is_some() || self.bridge.starting {
             return;
@@ -534,7 +616,15 @@ impl MainView {
         self.bridge.pending.clear();
         self.bridge.last_seen = None;
 
-        let token = Uuid::new_v4().to_string();
+        let token = match self.bridge.persisted_token.clone() {
+            Some(existing) if existing.trim().len() >= 16 => existing,
+            _ => {
+                let fresh = Uuid::new_v4().to_string();
+                self.bridge.persisted_token = Some(fresh.clone());
+                self.save_setting_kv("gpui_bridge_token", fresh.clone());
+                fresh
+            }
+        };
         let active_epoch = self.bridge.active_epoch.clone();
         let queued = self.job(move |engine, ui| async move {
             let ui_confirm = ui.clone();
@@ -544,7 +634,7 @@ impl MainView {
                 }
                 let pending = validate_batch(batch)?;
                 ui_confirm.post(move |s, _, cx| {
-                    if s.bridge.epoch != epoch || s.bridge.server.is_none() {
+                    if s.bridge.epoch != epoch {
                         return;
                     }
                     if s.bridge.pending.len() >= MAX_PENDING {

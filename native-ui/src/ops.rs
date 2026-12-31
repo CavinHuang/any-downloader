@@ -50,6 +50,12 @@ impl State {
             self.confirm_delete = None;
         }
     }
+
+    pub(super) fn any_input_focused(&self, w: &Window, cx: &App) -> bool {
+        self.name_in.read(cx).focus_handle(cx).is_focused(w)
+            || self.url_in.read(cx).focus_handle(cx).is_focused(w)
+            || self.rate_in.read(cx).focus_handle(cx).is_focused(w)
+    }
 }
 
 impl MainView {
@@ -114,8 +120,18 @@ impl MainView {
                 },
             ));
         }
-        let mut root = panel(&p)
-            .child(div().text_sm().text_color(rgb(p.fg)).child("任务高级操作"))
+        let mut root = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .text_color(rgb(p.fg))
+            .child(
+                div()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(rgb(p.muted))
+                    .child("快捷与高级操作"),
+            )
             .child(quick);
         if self.ops.hashing.as_deref() == Some(id.as_str()) {
             root = root.child(
@@ -156,34 +172,31 @@ impl MainView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&self.ops.name_in)),
+                            .child(Input::new(&self.ops.name_in).small()),
                     )
-                    .child(btn(
-                        format!("ops-rename-{id}"),
-                        "重命名",
-                        false,
-                        dark,
-                        cx,
-                        {
+                    .child(
+                        btn(format!("ops-rename-{id}"), "重命名", false, dark, cx, {
                             let tid = id.clone();
                             move |s, w, cx| s.ops_rename(&tid, w, cx)
-                        },
-                    )),
+                        })
+                        .w(px(76.)),
+                    ),
             )
             .child(
                 line()
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.ops.url_in)))
-                    .child(btn(
-                        format!("ops-url-{id}"),
-                        "更新链接",
-                        false,
-                        dark,
-                        cx,
-                        {
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.ops.url_in).small()),
+                    )
+                    .child(
+                        btn(format!("ops-url-{id}"), "更新链接", false, dark, cx, {
                             let tid = id.clone();
                             move |s, w, cx| s.ops_update_url(&tid, w, cx)
-                        },
-                    )),
+                        })
+                        .w(px(76.)),
+                    ),
             );
         if status == 1 {
             root = root.child(
@@ -264,7 +277,7 @@ impl MainView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&self.ops.rate_in)),
+                            .child(Input::new(&self.ops.rate_in).small()),
                     )
                     .child(btn(
                         format!("ops-rate-set-{id}"),
@@ -311,7 +324,7 @@ impl MainView {
                 .child(div().text_xs().text_color(rgb(p.fg)).child(effect))
                 .child(
                     line()
-                        .child(btn(
+                        .child(btn_danger(
                             format!("ops-del-ok-{id}"),
                             "确认移除",
                             true,
@@ -331,7 +344,7 @@ impl MainView {
         }
         let tid = id.to_string();
         line()
-            .child(btn(
+            .child(btn_danger(
                 format!("ops-del-arm-{id}"),
                 "移除记录",
                 false,
@@ -364,7 +377,7 @@ impl MainView {
         }
     }
 
-    fn ops_open_dir(&mut self, id: &str) {
+    pub(super) fn ops_open_dir(&mut self, id: &str) {
         let Some(rec) = self.records.iter().find(|r| r.id == id) else {
             self.notice = "任务已不存在".into();
             return;
@@ -393,7 +406,7 @@ impl MainView {
         self.guard_queued(ok);
     }
 
-    fn ops_copy_url(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn ops_copy_url(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(rec) = self.records.iter().find(|r| r.id == id) else {
             self.notice = "任务已不存在".into();
             return;
@@ -637,7 +650,7 @@ impl MainView {
         self.guard_queued(ok);
     }
 
-    fn ops_confirm_remove(&mut self, id: &str) {
+    pub(super) fn ops_confirm_remove(&mut self, id: &str) {
         if self.ops.confirm_delete.as_deref() != Some(id) {
             return;
         }

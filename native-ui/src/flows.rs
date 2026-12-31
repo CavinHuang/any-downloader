@@ -142,13 +142,11 @@ pub(super) fn page_frame(
     items: Vec<AnyElement>,
 ) -> AnyElement {
     let body = div()
-        .id(scroll_id)
         .flex()
         .flex_col()
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .overflow_y_scroll()
         .p_4()
         .pb_6()
         .gap_3();
@@ -188,7 +186,7 @@ pub(super) fn page_frame(
                 )
                 .child(actions),
         )
-        .child(body.children(items))
+        .child(body.children(items).overflow_y_scrollbar().id(scroll_id))
         .into_any_element()
 }
 
@@ -769,7 +767,12 @@ impl MainView {
                     .gap_2()
                     .w_full()
                     .min_w_0()
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.dir)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.dir).small()),
+                    )
                     .children((real && cfg!(target_os = "windows")).then(|| {
                         btn("cr-dir-pick", "浏览...", false, dark, cx, |s, _w, cx| {
                             let initial = s.dir.read(cx).value().to_string();
@@ -806,7 +809,12 @@ impl MainView {
                         .child(div().text_sm().font_medium().child("下载链接"))
                         .child(div().text_xs().text_color(rgb(p.muted)).child(stat)),
                 )
-                .child(div().w_full().min_w_0().child(Input::new(&self.link)))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .child(Input::new(&self.link).small()),
+                )
                 .child(link_actions)
                 .into_any_element(),
             dir_card.into_any_element(),

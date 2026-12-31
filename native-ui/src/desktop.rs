@@ -204,10 +204,15 @@ impl MainView {
                     cx,
                     |s, _w, _cx| {
                         s.popups.auto_progress = !s.popups.auto_progress;
-                        s.desktop.status_msg = if s.popups.auto_progress {
-                            "已开启独立进度弹窗（点击“保存并应用”持久化）".into()
+                        let on = s.popups.auto_progress;
+                        s.save_setting_kv(
+                            "gpui_popup_progress",
+                            if on { "on" } else { "off" }.to_string(),
+                        );
+                        s.desktop.status_msg = if on {
+                            "已开启独立进度弹窗（已自动保存）".into()
                         } else {
-                            "已关闭自动弹出独立进度窗（点击“保存并应用”持久化）".into()
+                            "已关闭自动弹出独立进度窗（已自动保存）".into()
                         };
                     },
                 )),
@@ -266,18 +271,38 @@ impl MainView {
         card
     }
 
+    pub(super) fn apply_persisted_desktop(&mut self, tray: bool, close_to_tray: bool) {
+        if (tray || close_to_tray) && self.desktop.tray.is_none() {
+            if let Ok(handle) = platform::create_tray() {
+                self.desktop.tray = Some(handle);
+            } else {
+                self.desktop
+                    .close_to_tray_armed
+                    .store(false, Ordering::Release);
+                return;
+            }
+        }
+        self.desktop.close_to_tray_armed.store(
+            close_to_tray && self.desktop.tray.is_some(),
+            Ordering::Release,
+        );
+    }
+
     fn toggle_tray(&mut self) {
         if self.desktop.tray.is_some() {
             self.desktop
                 .close_to_tray_armed
                 .store(false, Ordering::Release);
             self.desktop.tray = None;
-            self.desktop.status_msg = "已关闭系统托盘，关闭窗口将直接退出".into();
+            self.save_setting_kv("gpui_tray", "off".into());
+            self.save_setting_kv("gpui_close_to_tray", "off".into());
+            self.desktop.status_msg = "已关闭系统托盘（已自动保存）".into();
         } else {
             match platform::create_tray() {
                 Ok(tray) => {
                     self.desktop.tray = Some(tray);
-                    self.desktop.status_msg = "已启用系统托盘（支持显示、隐藏与退出）".into();
+                    self.save_setting_kv("gpui_tray", "on".into());
+                    self.desktop.status_msg = "已启用系统托盘（已自动保存）".into();
                 }
                 Err(err) => {
                     self.desktop
@@ -295,13 +320,17 @@ impl MainView {
             self.desktop
                 .close_to_tray_armed
                 .store(false, Ordering::Release);
-            self.desktop.status_msg = "已关闭“关闭窗口时隐藏到托盘”".into();
+            self.save_setting_kv("gpui_close_to_tray", "off".into());
+            self.desktop.status_msg = "已关闭“关闭窗口时隐藏到托盘”（已自动保存）".into();
             self.notice = self.desktop.status_msg.clone();
             return;
         }
         if self.desktop.tray.is_none() {
             match platform::create_tray() {
-                Ok(tray) => self.desktop.tray = Some(tray),
+                Ok(tray) => {
+                    self.desktop.tray = Some(tray);
+                    self.save_setting_kv("gpui_tray", "on".into());
+                }
                 Err(err) => {
                     self.desktop.status_msg = err;
                     self.notice = self.desktop.status_msg.clone();
@@ -312,7 +341,8 @@ impl MainView {
         self.desktop
             .close_to_tray_armed
             .store(true, Ordering::Release);
-        self.desktop.status_msg = "已开启：关闭窗口时将隐藏到系统托盘".into();
+        self.save_setting_kv("gpui_close_to_tray", "on".into());
+        self.desktop.status_msg = "已开启：关闭窗口时将隐藏到系统托盘（已自动保存）".into();
         self.notice = self.desktop.status_msg.clone();
     }
 

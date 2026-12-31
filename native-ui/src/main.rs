@@ -18,13 +18,12 @@ mod engine_tests;
 mod service;
 use service::{Action, Record, Service};
 
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::{
-    base::StyledExt,
-    component::{Theme, ThemeMode},
-    prelude::*,
-    *,
+use gpui_kit::component::{
+    Sizable, Theme, ThemeMode,
+    input::{Input, InputEvent, InputState},
+    scroll::ScrollableElement,
 };
+use gpui_kit::{base::StyledExt, prelude::*, *};
 use std::collections::hash_map::RandomState;
 use std::fs::{self, OpenOptions};
 use std::hash::{BuildHasher, Hash, Hasher};
@@ -35,6 +34,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_COUNT: usize = 10_000;
+
+fn brand_logo() -> Arc<gpui_kit::Image> {
+    static LOGO: std::sync::OnceLock<Arc<gpui_kit::Image>> = std::sync::OnceLock::new();
+    Arc::clone(LOGO.get_or_init(|| {
+        Arc::new(gpui_kit::Image::from_bytes(
+            gpui_kit::ImageFormat::Png,
+            include_bytes!("../../src-tauri/icons/128x128.png").to_vec(),
+        ))
+    }))
+}
 
 #[cfg(target_os = "windows")]
 fn sync_titlebar_theme(window: &Window, dark: bool) {

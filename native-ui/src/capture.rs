@@ -48,6 +48,10 @@ impl State {
             status_err: None,
         }
     }
+
+    pub(super) fn url_input(&self) -> &Entity<InputState> {
+        &self.url_input
+    }
 }
 
 impl MainView {
@@ -61,7 +65,14 @@ impl MainView {
         };
 
         let mut input_box = panel(&p)
-            .child(line().child(div().flex_1().min_w_0().child(Input::new(&c.url_input))))
+            .child(
+                line().child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(Input::new(&c.url_input).small()),
+                ),
+            )
             .child(
                 line()
                     .child(btn(
@@ -611,7 +622,7 @@ impl MainView {
         self.notice = "已清空嗅探与探测结果".into();
     }
 
-    fn start_sniff(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn start_sniff(&mut self, cx: &mut Context<Self>) {
         let url = match self.capture_input_url(cx) {
             Ok(u) => u,
             Err(msg) => {
