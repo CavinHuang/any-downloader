@@ -228,10 +228,14 @@ impl MainView {
             line()
                 .justify_between()
                 .child(
-                    Label::new(format!("网页嗅探结果（{} 条）", c.sniff_items.len()))
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(fg),
+                    line()
+                        .child(
+                            Label::new(format!("网页嗅探结果（{} 条）", c.sniff_items.len()))
+                                .text_sm()
+                                .font_semibold()
+                                .text_color(fg),
+                        )
+                        .children(self.render_top_pager(0, cur, pages, cx)),
                 )
                 .child(
                     Label::new(truncate_text(&display_url(&c.sniff_source), 56))
@@ -497,14 +501,18 @@ impl MainView {
                 line()
                     .justify_between()
                     .child(
-                        Label::new(format!("播放列表：{}", truncate_text(title, 64)))
-                            .text_sm()
-                            .font_semibold()
-                            .text_color(fg),
+                        line()
+                            .child(
+                                Label::new(format!("播放列表：{}", truncate_text(title, 64)))
+                                    .text_sm()
+                                    .font_semibold()
+                                    .text_color(fg),
+                            )
+                            .children(self.render_top_pager(1, cur, pages, cx)),
                     )
                     .child(btn(
                         "cap-pl-dl-page",
-                        format!("下载当前页（{}项）", page_urls.len()),
+                        format!("下载当前页（{}条）", page_urls.len()),
                         true,
                         cx,
                         move |s, _w, cx| s.enqueue_playlist_page(page_urls.clone(), cx),
@@ -512,7 +520,7 @@ impl MainView {
             )
             .child(
                 Label::new(format!(
-                    "总计 {total_count} 项，已载入 {} 项",
+                    "总计 {total_count} 条，已载入 {} 条",
                     entries.len()
                 ))
                 .text_xs()
@@ -599,7 +607,8 @@ impl MainView {
                                 .text_sm()
                                 .font_semibold()
                                 .text_color(fg),
-                        ),
+                        )
+                        .children(self.render_top_pager(2, cur, pages, cx)),
                 )
                 .child(btn(
                     "cap-site-dl-all",
@@ -672,6 +681,51 @@ impl MainView {
         box_div.child(self.render_pager(2, cur, pages, site.files.len(), cx))
     }
 
+    fn render_top_pager(
+        &self,
+        kind: u8,
+        cur: usize,
+        pages: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if pages <= 1 {
+            return None;
+        }
+        let id = match kind {
+            0 => "cap-sniff-pager-top",
+            1 => "cap-ins-pager-top",
+            _ => "cap-site-pager-top",
+        };
+        let weak = cx.entity().downgrade();
+        Some(
+            line()
+                .gap_1()
+                .child(
+                    Tag::color(ColorName::Blue)
+                        .small()
+                        .child(format!("第 {}/{pages} 页", cur + 1)),
+                )
+                .child(
+                    Pagination::new(id)
+                        .compact()
+                        .small()
+                        .current_page(cur + 1)
+                        .total_pages(pages)
+                        .on_click(move |next_page, _, cx| {
+                            let idx = next_page.saturating_sub(1);
+                            let _ = weak.update(cx, |s, cx| {
+                                match kind {
+                                    0 => s.capture.sniff_page = idx,
+                                    1 => s.capture.inspect_page = idx,
+                                    _ => s.capture.site_page = idx,
+                                }
+                                cx.notify();
+                            });
+                        }),
+                ),
+        )
+    }
+
     fn render_pager(
         &self,
         kind: u8,
@@ -687,7 +741,7 @@ impl MainView {
             _ => "cap-site-pager",
         };
         let mut row = line().justify_between().child(
-            Label::new(format!("第 {}/{pages} 页 · 共 {total} 项", cur + 1))
+            Label::new(format!("第 {}/{pages} 页 · 共 {total} 条", cur + 1))
                 .text_xs()
                 .text_color(muted),
         );
@@ -695,7 +749,6 @@ impl MainView {
             let weak = cx.entity().downgrade();
             row = row.child(
                 Pagination::new(id)
-                    .compact()
                     .small()
                     .current_page(cur + 1)
                     .total_pages(pages)

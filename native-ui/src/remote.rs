@@ -160,6 +160,7 @@ impl MainView {
         self.remote.urls.clear();
         self.remote.qr_img = None;
         self.remote.status = "远程添加服务已停止".into();
+        self.notice = "局域网远程添加已停止".into();
         if persist {
             self.save_setting_kv("remote_enabled", "off".into());
         }
@@ -234,10 +235,14 @@ impl MainView {
                     ),
             )
             .child(
-                Label::new(format!(
-                    "默认关闭；开启后监听局域网端口 {}，无正确配对令牌的一切请求均返回 404。",
-                    r.port
-                ))
+                Label::new(if r.running {
+                    "已开启：仅携带正确配对令牌的局域网请求可添加下载，其余返回 404。".to_string()
+                } else {
+                    format!(
+                        "默认关闭；开启后监听局域网端口 {}，无正确配对令牌的一切请求均返回 404。",
+                        r.port
+                    )
+                })
                 .text_xs()
                 .text_color(muted),
             );
@@ -292,7 +297,7 @@ impl MainView {
             card = card.child(row);
         }
 
-        if !r.status.is_empty() {
+        if !r.status.is_empty() && !(r.running && !r.busy) {
             card = card.child(Label::new(r.status.clone()).text_xs().text_color(muted));
         }
         card

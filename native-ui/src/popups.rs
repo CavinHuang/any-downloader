@@ -1553,22 +1553,29 @@ impl Render for ProgressPopup {
                 },
             ));
         if self.tab == 0 && rec_opt.as_ref().is_some_and(|r| !r.segments.is_empty()) {
-            left_actions = left_actions.child(popup_btn(
-                "pp-toggle-seg",
-                if self.show_segments {
-                    "收起分段"
+            left_actions = left_actions.child(
+                popup_btn(
+                    "pp-toggle-seg",
+                    if self.show_segments {
+                        "收起明细"
+                    } else {
+                        "分段明细"
+                    },
+                    false,
+                    false,
+                    move |_, cx| {
+                        v_seg.update(cx, |s, cx| {
+                            s.show_segments = !s.show_segments;
+                            cx.notify();
+                        });
+                    },
+                )
+                .icon(if self.show_segments {
+                    LucideIcon::ChevronUp
                 } else {
-                    "展开分段"
-                },
-                false,
-                false,
-                move |_, cx| {
-                    v_seg.update(cx, |s, cx| {
-                        s.show_segments = !s.show_segments;
-                        cx.notify();
-                    });
-                },
-            ));
+                    LucideIcon::ChevronDown
+                }),
+            );
         }
 
         let mut right_actions = div().flex().items_center().gap_2();

@@ -77,8 +77,8 @@
 | `browser_download::probe_pending_download` | `已实现` | `bridge.rs` + `popups.rs` 独立确认弹窗按需 `探测大小`（仅返回大小/MIME/续传标志） |
 | `browser_download::resolve_browser_download` | `已实现` | `bridge.rs` 人工确认写入/拒绝（强锁本地目录、禁代理/后处理） |
 | `commands::extension_bundle` | `已实现` | `scripts/package-gpui.ps1` 同步打包 `anything-downloader-extension.zip` |
-| `commands::open_extension_dir` | `延期/精简` | 预览端随包附带扩展 zip，独立打开目录按钮延期 |
-| `commands::open_extension_doc` | `延期/精简` | 暂通过文档 `docs/EXTENSION-INSTALL.md` 说明 |
+| `commands::open_extension_dir` | `已实现` | `bridge.rs` 扩展页底部 `扩展包与安装指南` → `定位扩展包 / 目录`（优先定位同目录 `anything-downloader-extension.zip`，否则打开 `extension/`） |
+| `commands::open_extension_doc` | `已实现` / `原生替代` | `bridge.rs` `打开本地教程`（优先 `docs/EXTENSION-INSTALL.md`，回退 `README.md`）+ 原生 `Link` 在线安装文档 |
 | `commands::nm_registered` | `原生替代` | Windows 预览版刻意禁用 NM 回退与全局注册，仅走 HTTP 桥 |
 | `commands::extension_bridge_status` | `已实现` | `bridge.rs` 按需启停、状态与脱敏 UUID 配对令牌 |
 | `commands::extension_bridge_clear` | `已实现` | `bridge.rs` 清空嗅探列表（空态自动隐藏按钮） |

@@ -277,11 +277,10 @@ impl MainView {
                             })),
                     )
                     .child(
-                        div()
-                            .font_family(MONO_FONT)
-                            .text_size(px(11.5))
-                            .text_color(muted)
-                            .child("HKCU\\...\\Run (AnythingGPUIpreview)"),
+                        line()
+                            .gap_2()
+                            .child(Tag::secondary().xsmall().child("独立预览自启项"))
+                            .child(Label::new("不影响正式版").text_xs().text_color(muted)),
                     ),
             );
         } else {

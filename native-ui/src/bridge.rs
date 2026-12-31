@@ -261,7 +261,7 @@ impl MainView {
         } else if self.bridge.starting {
             "启动中…"
         } else {
-            "已停止（按需开启）"
+            "已停止"
         };
         let token_desc = self
             .bridge
@@ -394,8 +394,112 @@ impl MainView {
             .gap_3()
             .child(ctrl)
             .child(self.render_pending_card(cx))
-            .child(self.render_sniff_card(running, cx));
+            .child(self.render_sniff_card(running, cx))
+            .child(self.render_install_card(cx));
         live_page("浏览器扩展", "本地可选桥接 · 人工确认后写入", body, cx)
+    }
+
+    fn render_install_card(&self, cx: &mut Context<Self>) -> GroupBox {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        panel(cx)
+            .child(
+                Label::new("扩展包与安装指南")
+                    .text_size(px(14.0))
+                    .font_semibold()
+                    .text_color(fg),
+            )
+            .child(
+                Label::new("定位离线扩展包或查看安装与配对教程")
+                    .text_xs()
+                    .text_color(muted),
+            )
+            .child(
+                line()
+                    .gap_3()
+                    .child(
+                        btn(
+                            "ext-open-dir",
+                            "定位扩展包 / 目录",
+                            false,
+                            cx,
+                            |s, _w, _cx| {
+                                s.job(move |_engine, ui| async move {
+                                    let found = tokio::task::spawn_blocking(move || {
+                                        let exe_dir = std::env::current_exe()
+                                            .ok()
+                                            .and_then(|p| p.parent().map(Path::to_path_buf));
+                                        let cwd = std::env::current_dir().ok();
+                                        let target = find_extension_bundle_in(
+                                            exe_dir.as_deref(),
+                                            cwd.as_deref(),
+                                        )?;
+                                        let ok = if target.1 {
+                                            let dir = target.0.parent()?.to_str()?;
+                                            let name = target.0.file_name()?.to_str();
+                                            desktop::reveal_path_blocking(dir, name)
+                                        } else {
+                                            open::that(&target.0).is_ok()
+                                        };
+                                        Some((target.1, ok))
+                                    })
+                                    .await
+                                    .ok()
+                                    .flatten();
+                                    ui.post(move |s, _w, _cx| {
+                                        s.notice = match found {
+                                            Some((true, true)) => "已定位离线扩展包".into(),
+                                            Some((false, true)) => "已打开扩展目录".into(),
+                                            Some((_, false)) => "无法打开扩展包或目录".into(),
+                                            None => "当前运行目录未找到扩展包，请查看项目内 extension/ 目录".into(),
+                                        };
+                                    });
+                                });
+                            },
+                        )
+                        .icon(LucideIcon::FolderOpen),
+                    )
+                    .child(
+                        btn(
+                            "ext-open-doc",
+                            "打开本地教程",
+                            false,
+                            cx,
+                            |s, _w, _cx| {
+                                s.job(move |_engine, ui| async move {
+                                    let found = tokio::task::spawn_blocking(move || {
+                                        let exe_dir = std::env::current_exe()
+                                            .ok()
+                                            .and_then(|p| p.parent().map(Path::to_path_buf));
+                                        let cwd = std::env::current_dir().ok();
+                                        let doc = find_extension_doc_in(
+                                            exe_dir.as_deref(),
+                                            cwd.as_deref(),
+                                        )?;
+                                        Some(open::that(&doc).is_ok())
+                                    })
+                                    .await
+                                    .ok()
+                                    .flatten();
+                                    ui.post(move |s, _w, _cx| {
+                                        s.notice = match found {
+                                            Some(true) => "已打开扩展安装教程".into(),
+                                            Some(false) => "无法打开本地教程文件".into(),
+                                            None => "未找到本地教程，请点击右侧“在线安装文档”".into(),
+                                        };
+                                    });
+                                });
+                            },
+                        )
+                        .icon(LucideIcon::BookOpen),
+                    )
+                    .child(
+                        Link::new("ext-doc-link")
+                            .href("https://github.com/CavinHuang/any-downloader/blob/main/docs/EXTENSION-INSTALL.md")
+                            .text_xs()
+                            .child("在线安装文档"),
+                    ),
+            )
     }
 
     fn render_pending_card(&self, cx: &mut Context<Self>) -> GroupBox {
@@ -965,5 +1069,112 @@ impl MainView {
             self.bridge.pending.remove(pos);
             self.notice = "已拒绝扩展写入请求".into();
         }
+    }
+}
+
+pub(crate) fn find_extension_bundle_in(
+    exe_dir: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Option<(PathBuf, bool)> {
+    if let Some(dir) = exe_dir {
+        let zip = dir.join("anything-downloader-extension.zip");
+        if zip.is_file() {
+            return Some((zip, true));
+        }
+        let local = dir.join("extension");
+        if local.is_dir() {
+            return Some((local, false));
+        }
+    }
+    for root in [exe_dir, cwd].into_iter().flatten() {
+        let mut cur = Some(root);
+        for _ in 0..=4 {
+            let Some(dir) = cur else { break };
+            let ext = dir.join("extension");
+            if ext.join("manifest.json").is_file() {
+                return Some((ext, false));
+            }
+            cur = dir.parent();
+        }
+    }
+    None
+}
+
+pub(crate) fn find_extension_doc_in(exe_dir: Option<&Path>, cwd: Option<&Path>) -> Option<PathBuf> {
+    for root in [exe_dir, cwd].into_iter().flatten() {
+        let mut cur = Some(root);
+        for _ in 0..=4 {
+            let Some(dir) = cur else { break };
+            let doc = dir.join("docs").join("EXTENSION-INSTALL.md");
+            if doc.is_file() {
+                return Some(doc);
+            }
+            cur = dir.parent();
+        }
+    }
+    if let Some(dir) = exe_dir {
+        let readme = dir.join("README.md");
+        if readme.is_file() {
+            return Some(readme);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{find_extension_bundle_in, find_extension_doc_in};
+    use std::fs;
+
+    #[test]
+    fn find_extension_helpers_locate_bundle_and_doc() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let bin = root.join("nested").join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        assert!(find_extension_bundle_in(Some(&bin), Some(root)).is_none());
+        assert!(find_extension_doc_in(Some(&bin), Some(root)).is_none());
+
+        // Fallback to ancestor extension/manifest.json & docs/EXTENSION-INSTALL.md
+        let ext = root.join("extension");
+        let docs = root.join("docs");
+        fs::create_dir_all(&ext).unwrap();
+        fs::create_dir_all(&docs).unwrap();
+        fs::write(ext.join("manifest.json"), "{}").unwrap();
+        let doc_file = docs.join("EXTENSION-INSTALL.md");
+        fs::write(&doc_file, "# install").unwrap();
+        assert_eq!(
+            find_extension_bundle_in(Some(&bin), Some(&bin)),
+            Some((ext.clone(), false))
+        );
+        assert_eq!(
+            find_extension_doc_in(Some(&bin), Some(&bin)),
+            Some(doc_file.clone())
+        );
+
+        // Local exe_dir/extension takes priority over ancestor
+        let local_ext = bin.join("extension");
+        fs::create_dir_all(&local_ext).unwrap();
+        assert_eq!(
+            find_extension_bundle_in(Some(&bin), Some(root)),
+            Some((local_ext, false))
+        );
+
+        // Zip beside executable has highest priority
+        let zip = bin.join("anything-downloader-extension.zip");
+        fs::write(&zip, b"PK").unwrap();
+        assert_eq!(
+            find_extension_bundle_in(Some(&bin), Some(root)),
+            Some((zip, true))
+        );
+
+        // README.md beside executable serves as fallback doc when EXTENSION-INSTALL.md absent
+        let iso = tempfile::tempdir().unwrap();
+        let readme = iso.path().join("README.md");
+        fs::write(&readme, "readme").unwrap();
+        assert_eq!(
+            find_extension_doc_in(Some(iso.path()), Some(iso.path())),
+            Some(readme)
+        );
     }
 }

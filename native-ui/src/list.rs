@@ -279,7 +279,7 @@ impl MainView {
                     })),
             )
             .child(div().flex_1().min_w_0().child("任务名称"))
-            .child(div().w(px(104.)).flex_shrink_0().child("进度"))
+            .child(div().w(px(110.)).flex_shrink_0().child("进度"))
             .children(show_speed.then(|| {
                 div().w(px(90.)).flex_shrink_0().flex().justify_end().child(
                     if self.service.is_some() {
@@ -1093,7 +1093,7 @@ impl MainView {
             .flex()
             .items_center()
             .gap(px(6.))
-            .w(px(104.))
+            .w(px(110.))
             .flex_shrink_0()
             .child(
                 div().w(px(66.)).child(
@@ -1105,7 +1105,8 @@ impl MainView {
             )
             .child(
                 div()
-                    .w(px(34.))
+                    .w(px(38.))
+                    .text_right()
                     .font_family(MONO_FONT)
                     .text_size(px(11.5))
                     .text_color(muted)

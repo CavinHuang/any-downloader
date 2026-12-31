@@ -148,7 +148,7 @@ impl MainView {
                         })
                         .icon(LucideIcon::PenLine)
                         .small()
-                        .w(px(82.)),
+                        .w(px(96.)),
                     ),
             )
             .child(
@@ -166,7 +166,7 @@ impl MainView {
                         })
                         .icon(LucideIcon::Link)
                         .small()
-                        .w(px(82.)),
+                        .w(px(96.)),
                     ),
             );
         if status == 1 {

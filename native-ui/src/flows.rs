@@ -505,29 +505,47 @@ impl MainView {
                     .flex_col()
                     .child(Label::new("高级选项").text_sm().font_medium())
                     .child(
-                        Label::new(format!(
-                            "{} 线程分段 · {}",
-                            self.segments,
-                            if self.flags[11] {
-                                later_label
-                            } else {
-                                "立即开始"
-                            }
-                        ))
+                        Label::new(if real {
+                            format!(
+                                "启动模式：{}（分段数沿用全局设置）",
+                                if self.flags[11] {
+                                    later_label
+                                } else {
+                                    "立即开始"
+                                }
+                            )
+                        } else {
+                            format!(
+                                "{} 线程分段 · {}",
+                                self.segments,
+                                if self.flags[11] {
+                                    later_label
+                                } else {
+                                    "立即开始"
+                                }
+                            )
+                        })
                         .text_xs()
                         .text_color(muted),
                     ),
             )
-            .child(btn(
-                "cr-adv-tgl",
-                if self.flags[10] { "收起" } else { "展开" },
-                false,
-                cx,
-                |s, _, _| {
-                    s.flags[10] = !s.flags[10];
-                },
-            ));
-        let mut adv_body = div().flex().flex_col().gap_2().pt_2();
+            .child(
+                btn(
+                    "cr-adv-tgl",
+                    if self.flags[10] { "收起" } else { "展开" },
+                    false,
+                    cx,
+                    |s, _, _| {
+                        s.flags[10] = !s.flags[10];
+                    },
+                )
+                .icon(if self.flags[10] {
+                    LucideIcon::ChevronUp
+                } else {
+                    LucideIcon::ChevronDown
+                }),
+            );
+        let mut adv_body = div().w_full().flex().flex_col().gap_2().pt_2();
         if !real {
             adv_body = adv_body.child(
                 div()
@@ -566,6 +584,7 @@ impl MainView {
             );
         }
         let mut mode_row = div()
+            .w_full()
             .flex()
             .flex_wrap()
             .items_center()

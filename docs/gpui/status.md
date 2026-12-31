@@ -10,7 +10,7 @@
 |D03|Windows 独立预览接入 dl-engine|本地 HTTP 闭环通过，积压与异常退出待补测|U03 七张截图初检通过|
 |D04–05|全功能接入已交付（高级操作/嗅探/HLS/确认流）|C04–05 本地集成 28 项通过，异常强杀与媒体合并全集待补测|U04–05 静态复核无硬性阻断，动态/IME/多 DPI 待补|
 |D06–07|设置持久化/诊断/扩展 HTTP 桥接与桌面集成已交付|本地协议/隔离/注册表未污染已核，跨平台与无闪窗待补|U06 静态复核无硬性阻断，U07 托盘与重连待实测|
-|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（彻底迁移至 `gpui-kit = "=1.2.0"`、补齐远程添加/二维码、站点解析/镜像测速、任务栏进度、后台通知、文件定位、多窗口 `Esc` 隔离、3 项 UI 微调、Linux CI 守卫与隔离版 Windows NSIS 预览安装器编译验证）|C08–09 Windows 本地全检通过（`native-ui` 50 / 工作区 201）；跨平台 CI 与正式签名待执行|U08–09 本轮增量与交互态独立复核 **14/14 通过**（0 阻断，全套 **25** 张截图归档，含二维码、`Collapsible`、2 页 `Pagination` 与中文 `WM_CHAR` 过滤）；多 DPI/真实 IME 候选窗/macOS/Linux 待测|
+|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（彻底迁移至 `gpui-kit = "=1.2.0"`、补齐远程/二维码、站点解析/镜像测速、任务栏进度、后台通知、文件定位、多窗口 `Esc` 隔离、扩展包/教程卡片、首屏可见翻页、像素级 UI 对齐打磨、Linux CI 守卫与隔离版 Windows NSIS 预览安装器）|C08–09 Windows 本地全检通过（`native-ui` 51 / 工作区 201）；跨平台 CI 与正式签名待执行|U08–09 本轮独立对齐复核 **13/13 通过**（0 阻断，全套 **25** 张截图归档）；多 DPI/真实 IME 候选窗/macOS/Linux 待测|
 
 ## C00 · Codex 独立复核
 
@@ -289,3 +289,28 @@ Antigravity 两条开发线并行交付，Codex 复审后集成。Windows 标题
   - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
   - `.smoke/Anything-GPUI-full-windows-x64.zip`（`16,764,568` bytes）：SHA256 `BA35318A743F9DADD373E18430533053EDC6F082945016DC9D22DC8091F87886`
   - `.smoke/Anything-GPUI-full-screenshots.zip`（25 张 PNG，`1,877,156` bytes）：SHA256 `B1C0A68874B2FB22952B2A8E75AA36CBF2DBB440B83D51A576EEEF2D9B2840F7`
+
+## 2026-12-31 · 扩展便捷命令对齐、首屏可见分页与像素级 UI 打磨
+
+在 `feature/gpui-0.9` 上补齐 `open_extension_dir` / `open_extension_doc` 两项扩展便捷能力并完成 7 处精细 UI/UX 对齐优化（`crates/dl-*`、`src-tauri/*`、`native-ui/Cargo.toml`、`native-ui/Cargo.lock`、`main` 均未改动，未推送）。
+
+- **源码对齐与细节打磨**：
+  - `native-ui/src/bridge.rs`：精简停用态徽标为 `已停止`；在扩展页底部新增 `扩展包与安装指南` 卡片（不改变上方桥接按钮坐标），含 `定位扩展包 / 目录`（优先精准定位同目录 `anything-downloader-extension.zip`，回退 `extension/` 目录）、`打开本地教程`（优先 `docs/EXTENSION-INSTALL.md`，回退 `README.md`）与 `在线安装文档` `Link`，并新增单测 `find_extension_helpers_locate_bundle_and_doc`。
+  - `native-ui/src/capture.rs`：在嗅探/播放列表/站点解析头部新增 `render_top_pager`（多页时首屏显示 `第 x/y 页` 蓝色标签与紧凑翻页按钮），底部改为非 compact 带页码 `Pagination` 并统一量词为 `条`。
+  - `native-ui/src/flows.rs`：`Collapsible` 展开区 `adv_body` 与 `mode_row` 补 `.w_full()` 修复半宽分割线，真实模式下摘要改为 `启动模式：...（分段数沿用全局设置）`，折叠按钮补上下箭头图标。
+  - `native-ui/src/ops.rs`：详情页 `重命名` 与 `更新链接` 按钮等宽调整为 `96px`，两行输入框右缘像素级对齐。
+  - `native-ui/src/list.rs`：进度列宽由 `104px` 调整为 `110px`，百分比宽 `38px` 并右对齐（`66 + 6 + 38 = 110`）。
+  - `native-ui/src/popups.rs`：进度弹窗分段按钮明确为 `分段明细` / `收起明细` 并附折叠箭头图标。
+  - `native-ui/src/remote.rs`、`desktop.rs`：`stop_remote` 同步更新底栏 `self.notice = "局域网远程添加已停止"`，开启态描述文案移除重复端口号并在正常运行态隐藏重复 `r.status` 行；`开机自启` 旁改用友好提示 `独立预览自启项` + `不影响正式版`。
+- **自动化验证与独立 UI 复核**：
+  - `native-ui`：`cargo +1.100.1 fmt --check`、`rustfmt +1.100.1 --edition 2024 --check src/shell.rs`、`clippy --release --locked --all-targets -- -D warnings` 全部零警告通过；`test --release --locked` **51 passed, 0 failed, 0 ignored**；`build --release --locked` 通过；静态残留扫描 **0** 匹配。
+  - 三套 Windows QA 脚本（`capture.py`、`qa_popups.py`、`qa_dynamic.py`）全部退出码 `0`：25 张 PNG 全新鲜，`demo.bin` / `popup-demo.bin` 逐字节一致，`AlertDialog` `Esc` 关闭（`diff=0.754`），`U02+U03` 含 `ctrl_n=0.053` 与 UTF-16 中文 `WM_CHAR` `"镜像"` 过滤（`zh=0.044`），SQLite `integrity_check == ok`，无 `AnythingGPUIpreview` 注册表残留，日志干净。
+  - 独立只读审查员 `26577deb-defd-45b3-a0fb-c32e535b976a`（未读取源码）逐张审阅 13 张受影响截图：结论 **`PASS（13/13 通过，阻断项：0）`**，7 项核验全通过。
+  - 诚实记录剩余非阻塞 UI 优化建议：中优先——`24`/`25` 底部分页按钮默认为英文 `Previous`/`Next`（已核实 `gpui-component-1.2.0` 内置 `zh-CN` 语言包，调用 `set_locale("zh-CN")` 即可中文化）；低优先——当前页码圆形描边偏弱、`10`/`11` 全/半角冒号混用、`23` 底栏仍带端口号、`22` 双 `返回列表` 与默认目录重复提示、`18` 分段槽位细分隔线、`01`/`14` 进度条到百分比间距与 `03` 首屏自动隐藏滚动条。
+- **更新后产物与校验和**（安装器仅编译校验，未执行）：
+  - `E:\cargo-target\release\anything-native-preview.exe`（`45,658,112` bytes）：SHA256 `4E5D427B67FC0B018CD3E54F6852533BB1D7E6FBE5FC8BCE8916A7635417096C`
+  - `.smoke/dist/Anything-GPUI-v0.9.0-preview.1-windows-x64.zip`（`16,778,681` bytes）：SHA256 `5E8E2E9A1DD7005D29AF5D106EF1A8242AE28F570C5BB90D6EDE38703589E6F5`
+  - `.smoke/dist/Anything-GPUI-v0.9.0-preview.1-windows-x64-setup.exe`（`11,004,455` bytes，NSIS LZMA 23.9%）：SHA256 `1DB167F10ED3CCF3AD169DBF361FAAB62EB0BDE4D40B6BE40E028F9FB0162305`
+  - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
+  - `.smoke/Anything-GPUI-full-windows-x64.zip`（`16,778,681` bytes）：SHA256 `5E8E2E9A1DD7005D29AF5D106EF1A8242AE28F570C5BB90D6EDE38703589E6F5`
+  - `.smoke/Anything-GPUI-full-screenshots.zip`（25 张 PNG，`1,910,107` bytes）：SHA256 `6191AC5047548BD095AF3F394434419F631DB58920B45A894D5572212567B45D`
