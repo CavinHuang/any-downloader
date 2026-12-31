@@ -503,3 +503,392 @@ fn http_bridge_security_and_confirmation_flow() {
         srv.stop();
     });
 }
+
+#[test]
+fn name_collision_rename_and_skip_policies() {
+    let root = tempfile::tempdir().unwrap();
+    let out = root.path().join("collision-out");
+    std::fs::create_dir_all(&out).unwrap();
+    let data: Vec<u8> = (0..32_768).map(|i| ((i * 17) % 251) as u8).collect();
+    let mut map = std::collections::HashMap::new();
+    map.insert("/dup.bin".to_string(), data.clone());
+    map.insert("/keep.bin".to_string(), data.clone());
+    let server = Server::start(Source::mem_map(map), Options::default()).unwrap();
+    let service = Service::start(root.path().to_owned());
+
+    let dup_url = format!("http://{}/dup.bin", server.addr);
+    let keep_url = format!("http://{}/keep.bin", server.addr);
+    let out_str = out.display().to_string();
+
+    // 1. Rename policy: downloading dup.bin twice produces two distinct intact files
+    run_job(&service, |engine| async move {
+        engine.set_setting("conflict", "rename").await.unwrap();
+    });
+    service
+        .send(Action::Add {
+            urls: vec![dup_url.clone()],
+            dir: out_str.clone(),
+            paused: false,
+        })
+        .unwrap();
+    let first = wait_for(&service, 4);
+    assert_eq!(std::fs::read(out.join(&first.name)).unwrap(), data);
+
+    service
+        .send(Action::Add {
+            urls: vec![dup_url],
+            dir: out_str.clone(),
+            paused: false,
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let second = loop {
+        let (recs, _, _) = service.drain();
+        if let Some(r) = recs.into_iter().find(|r| r.id != first.id && r.status == 4) {
+            break r;
+        }
+        assert!(Instant::now() < deadline, "second dup.bin did not complete");
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert_ne!(first.name, second.name);
+    assert_eq!(std::fs::read(out.join(&second.name)).unwrap(), data);
+
+    // 2. Skip policy: existing keep.bin keeps its original sentinel bytes untouched
+    let sentinel = b"existing-keep-bytes".to_vec();
+    std::fs::write(out.join("keep.bin"), &sentinel).unwrap();
+    run_job(&service, |engine| async move {
+        engine.set_setting("conflict", "skip").await.unwrap();
+    });
+    service
+        .send(Action::Add {
+            urls: vec![keep_url],
+            dir: out_str,
+            paused: false,
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let (recs, _, _) = service.drain();
+        if recs
+            .into_iter()
+            .any(|r| r.id != first.id && r.id != second.id && r.status == 4)
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "skip task did not finish");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(std::fs::read(out.join("keep.bin")).unwrap(), sentinel);
+    server.stop();
+}
+
+#[test]
+fn crash_recovery_from_stale_downloading_row() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let root = tempfile::tempdir().unwrap();
+    let out = root.path().join("crash-out");
+    std::fs::create_dir_all(&out).unwrap();
+    let data: Vec<u8> = (0..131_072).map(|i| ((i * 29) % 241) as u8).collect();
+    let stall = Arc::new(AtomicBool::new(true));
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let listener = rt.block_on(TcpListener::bind(("127.0.0.1", 0))).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv_data = data.clone();
+    let srv_stall = Arc::clone(&stall);
+    let server_task = rt.spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let payload = srv_data.clone();
+            let stall = Arc::clone(&srv_stall);
+            drop(tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let method = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().next())
+                    .unwrap_or("GET");
+                let range_start: usize = req
+                    .lines()
+                    .find_map(|l| {
+                        let lower = l.to_ascii_lowercase();
+                        let rest = lower.strip_prefix("range: bytes=")?;
+                        rest.split('-').next()?.trim().parse().ok()
+                    })
+                    .unwrap_or(0);
+                let has_range = req
+                    .lines()
+                    .any(|l| l.to_ascii_lowercase().starts_with("range:"));
+                let start = range_start.min(payload.len().saturating_sub(1));
+                let slice = &payload[start..];
+                let head = if has_range {
+                    format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\nETag: \"crash\"\r\nContent-Range: bytes {start}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload.len() - 1,
+                        payload.len(),
+                        slice.len()
+                    )
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\nETag: \"crash\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        slice.len()
+                    )
+                };
+                let _ = sock.write_all(head.as_bytes()).await;
+                if method == "HEAD" {
+                    return;
+                }
+                if stall.load(Ordering::Acquire) {
+                    let first = slice.len().min(4096);
+                    let _ = sock.write_all(&slice[..first]).await;
+                    let _ = sock.flush().await;
+                    while stall.load(Ordering::Acquire) {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    let _ = sock.write_all(&slice[first..]).await;
+                } else {
+                    let _ = sock.write_all(slice).await;
+                }
+            }));
+        }
+    });
+
+    // Open an engine directly and shut down abruptly while task is Downloading
+    let db_path = root.path().join("tasks.sqlite");
+    let task_id = {
+        let rt_engine = tokio::runtime::Runtime::new().unwrap();
+        let id = rt_engine.block_on(async {
+            let engine = Engine::open(&db_path).await.unwrap();
+            let mut req = dl_model::CreateTask::of(format!("http://127.0.0.1:{port}/crash.bin"));
+            req.dir = Some(out.display().to_string());
+            let task = engine.create_task(req).await.unwrap();
+            let opts = engine.download_options_from_settings().await.unwrap();
+            let eng_dl = engine.clone();
+            let id_dl = task.id.clone();
+            drop(tokio::spawn(async move {
+                let _ = eng_dl.download(&id_dl, opts).await;
+            }));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                if engine
+                    .get_task(&task.id)
+                    .await
+                    .unwrap()
+                    .is_some_and(|t| t.status == dl_model::TaskStatus::Downloading)
+                {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "task never entered Downloading");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            task.id
+        });
+        rt_engine.shutdown_background();
+        id
+    };
+
+    // Simulate restart after crash: release stall and start Service on the dirty DB
+    stall.store(false, Ordering::Release);
+    let service = Service::start(root.path().to_owned());
+    let recovered = wait_for(&service, 3);
+    assert_eq!(recovered.id, task_id);
+
+    service
+        .send(Action::Control {
+            id: task_id.clone(),
+            next: 1,
+        })
+        .unwrap();
+    let done = wait_for(&service, 4);
+    assert_eq!(done.id, task_id);
+    assert_eq!(std::fs::read(out.join("crash.bin")).unwrap(), data);
+
+    drop(service);
+    server_task.abort();
+    drop(rt);
+}
+
+#[test]
+fn event_backlog_and_rapid_progress_preserves_terminal_state() {
+    let root = tempfile::tempdir().unwrap();
+    let out = root.path().join("backlog-out");
+    let mut map = std::collections::HashMap::new();
+    let mut expected = std::collections::HashMap::new();
+    let mut urls = Vec::new();
+    for i in 0..6usize {
+        let payload: Vec<u8> = (0..262_144).map(|j| ((j + i * 37) % 251) as u8).collect();
+        map.insert(format!("/f{i}.bin"), payload.clone());
+        expected.insert(format!("f{i}.bin"), payload);
+    }
+    let server = Server::start(Source::mem_map(map), Options::default()).unwrap();
+    for i in 0..6usize {
+        urls.push(format!("http://{}/f{i}.bin", server.addr));
+    }
+
+    let service = Service::start(root.path().to_owned());
+    run_job(&service, |engine| async move {
+        engine.set_setting("max_concurrent", "6").await.unwrap();
+    });
+    service
+        .send(Action::Add {
+            urls,
+            dir: out.display().to_string(),
+            paused: false,
+        })
+        .unwrap();
+
+    let mut final_states: std::collections::HashMap<String, Record> =
+        std::collections::HashMap::new();
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while final_states.len() < 6 || !final_states.values().all(|r| r.status == 4) {
+        let (recs, _, _) = service.drain();
+        for rec in recs {
+            final_states.insert(rec.id.clone(), rec);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "not all 6 tasks completed: {final_states:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(final_states.len(), 6);
+    for rec in final_states.values() {
+        assert_eq!(rec.status, 4);
+        assert_eq!(rec.percent, 100);
+        assert_eq!(rec.bps, 0);
+        assert_eq!(
+            std::fs::read(out.join(&rec.name)).unwrap(),
+            expected[&rec.name]
+        );
+    }
+    server.stop();
+}
+
+#[test]
+fn export_import_json_and_v08_db_migration_with_rollback() {
+    let temp = tempfile::tempdir().unwrap();
+    let src_dir = temp.path().join("v08");
+    let preview_root = temp.path().join("preview");
+    let fallback_dir = temp.path().join("fallback");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::create_dir_all(&preview_root).unwrap();
+    std::fs::create_dir_all(&fallback_dir).unwrap();
+    let src_db = src_dir.join("tasks.sqlite");
+    let json_path = temp.path().join("tasks.json");
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let src_engine = Engine::open(&src_db).await.unwrap();
+        src_engine.set_setting("segments", "6").await.unwrap();
+        for name in ["a.bin", "b.bin"] {
+            let mut req = dl_model::CreateTask::of(format!("https://example.test/{name}"));
+            req.filename = Some(name.into());
+            req.dir = Some(fallback_dir.display().to_string());
+            let mut headers = std::collections::HashMap::new();
+            headers.insert("Authorization".into(), "Bearer top-secret".into());
+            req.headers = Some(headers);
+            src_engine.create_paused_task(req).await.unwrap();
+        }
+        let exported = crate::migrate::export_tasks_json(&src_engine, &json_path)
+            .await
+            .unwrap();
+        assert_eq!(exported, 2);
+        drop(src_engine);
+
+        // Export must never include Authorization/Cookie/secrets
+        let raw = std::fs::read_to_string(&json_path).unwrap();
+        assert!(!raw.contains("top-secret"));
+        assert!(!raw.to_ascii_lowercase().contains("authorization"));
+
+        // Append invalid scheme and unsafe traversal dir entries for import testing
+        let mut arr: Vec<serde_json::Value> = serde_json::from_str(&raw).unwrap();
+        arr.push(serde_json::json!({
+            "url": "ftp://example.test/invalid.bin",
+            "filename": "invalid.bin"
+        }));
+        arr.push(serde_json::json!({
+            "url": "https://example.test/safe-fallback.bin",
+            "dir": "../evil",
+            "filename": "safe.bin"
+        }));
+        std::fs::write(&json_path, serde_json::to_vec_pretty(&arr).unwrap()).unwrap();
+
+        let fresh_engine = Engine::open(&temp.path().join("import.sqlite"))
+            .await
+            .unwrap();
+        let (imported, skipped) = crate::migrate::import_tasks_json(
+            &fresh_engine,
+            &json_path,
+            &fallback_dir.display().to_string(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(imported, 3);
+        assert_eq!(skipped, 1);
+        let imported_tasks = fresh_engine.list_tasks(None).await.unwrap();
+        assert!(
+            imported_tasks
+                .iter()
+                .all(|t| t.status == dl_model::TaskStatus::Paused)
+        );
+        let safe_task = imported_tasks
+            .iter()
+            .find(|t| t.url.ends_with("safe-fallback.bin"))
+            .unwrap();
+        assert_eq!(
+            safe_task.dir.as_deref(),
+            Some(fallback_dir.display().to_string().as_str())
+        );
+        drop(fresh_engine);
+
+        // Seed preview DB with 1 task, migrate v0.8 DB with backup, verify source untouched, rollback
+        let preview_db = preview_root.join("tasks.sqlite");
+        let prev_engine = Engine::open(&preview_db).await.unwrap();
+        let mut old_req = dl_model::CreateTask::of("https://example.test/old-preview.bin");
+        old_req.filename = Some("old-preview.bin".into());
+        prev_engine.create_paused_task(old_req).await.unwrap();
+        drop(prev_engine);
+
+        let report = crate::migrate::migrate_sqlite_with_backup(&src_db, &preview_root)
+            .await
+            .unwrap();
+        let backup = report
+            .backup_path
+            .expect("existing preview DB must be backed up");
+        assert!(backup.is_file());
+        assert_eq!(report.migrated_tasks, 2);
+
+        let after_mig = Engine::open(&preview_db).await.unwrap();
+        let names: Vec<String> = after_mig
+            .list_tasks(None)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|t| t.filename)
+            .collect();
+        assert_eq!(names.len(), 2);
+        assert!(names.contains(&"a.bin".to_string()));
+        assert!(names.contains(&"b.bin".to_string()));
+        drop(after_mig);
+
+        // Rollback restores original preview DB
+        crate::migrate::rollback_migration(&backup, &preview_root).unwrap();
+        let restored = Engine::open(&preview_db).await.unwrap();
+        let restored_tasks = restored.list_tasks(None).await.unwrap();
+        assert_eq!(restored_tasks.len(), 1);
+        assert_eq!(
+            restored_tasks[0].filename.as_deref(),
+            Some("old-preview.bin")
+        );
+        drop(restored);
+
+        // Source DB still untouched
+        let src_check = Engine::open(&src_db).await.unwrap();
+        assert_eq!(src_check.list_tasks(None).await.unwrap().len(), 2);
+    });
+}

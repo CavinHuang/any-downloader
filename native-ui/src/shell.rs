@@ -66,6 +66,21 @@ struct Item {
     status: usize,
 }
 
+struct BenchState {
+    started: std::time::Instant,
+    first_frame_ms: Option<f64>,
+    bench_start: Option<std::time::Instant>,
+    last_frame: Option<std::time::Instant>,
+    last_tick: Option<std::time::Instant>,
+    frames_ms: Vec<f64>,
+    ticks: u64,
+    scroll_idx: usize,
+    active_count: usize,
+    duration_secs: u64,
+    out: Option<PathBuf>,
+    done: bool,
+}
+
 struct MainView {
     ui: UiTx,
     replies: async_channel::Receiver<UiUpdate>,
@@ -75,6 +90,7 @@ struct MainView {
     desktop: desktop::State,
     ops: ops::State,
     bridge: bridge::State,
+    bench: Option<BenchState>,
     tasks: Vec<Item>,
     matched: Vec<usize>,
     counts: [usize; 7],
@@ -245,8 +261,11 @@ impl MainView {
             s
         });
         let proxy = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder("代理地址");
-            s.set_value("http://127.0.0.1:7890", window, cx);
+            let mut s = InputState::new(window, cx)
+                .placeholder("如 http://127.0.0.1:7890 或 socks5h://127.0.0.1:1080");
+            if cfg.demo {
+                s.set_value("http://127.0.0.1:7890", window, cx);
+            }
             s
         });
 
@@ -291,6 +310,20 @@ impl MainView {
         .detach();
 
         let (tx, replies) = async_channel::bounded(512);
+        let bench = (cfg.bench_secs > 0).then(|| BenchState {
+            started: cfg.started,
+            first_frame_ms: None,
+            bench_start: None,
+            last_frame: None,
+            last_tick: None,
+            frames_ms: Vec::with_capacity(4096),
+            ticks: 0,
+            scroll_idx: 0,
+            active_count: cfg.active,
+            duration_secs: cfg.bench_secs,
+            out: cfg.bench_out.clone(),
+            done: false,
+        });
         let mut view = Self {
             ui: UiTx(tx),
             replies,
@@ -300,6 +333,7 @@ impl MainView {
             desktop: desktop::State::new(window, cx),
             ops: ops::State::new(window, cx),
             bridge: bridge::State::new(window, cx),
+            bench,
             tasks,
             matched: Vec::new(),
             counts: [0; 7],
@@ -340,15 +374,27 @@ impl MainView {
             view.desktop_init(window, cx);
             view.poll(cx);
             cx.spawn_in(window, async move |this, cx| {
+                let mut tick: u8 = 0;
                 loop {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(100))
                         .await;
+                    tick = tick.wrapping_add(1);
                     if this
                         .update_in(cx, |s, w, cx| {
-                            s.poll(cx);
-                            s.drain_ui(w, cx);
-                            s.desktop_tick(w, cx);
+                            if desktop::is_window_hidden(w) {
+                                if tick.is_multiple_of(10) {
+                                    s.poll(cx);
+                                    s.drain_ui(w, cx);
+                                }
+                                if tick.is_multiple_of(2) {
+                                    s.desktop_tick(w, cx);
+                                }
+                            } else {
+                                s.poll(cx);
+                                s.drain_ui(w, cx);
+                                s.desktop_tick(w, cx);
+                            }
                         })
                         .is_err()
                     {
@@ -639,6 +685,95 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(mut b) = self.bench.take() {
+            if !b.done {
+                let now = std::time::Instant::now();
+                if b.first_frame_ms.is_none() {
+                    b.first_frame_ms = Some(b.started.elapsed().as_secs_f64() * 1000.0);
+                    b.bench_start = Some(now);
+                    b.last_frame = Some(now);
+                    b.last_tick = Some(now);
+                } else {
+                    if let Some(prev) = b.last_frame.replace(now)
+                        && let Some(start) = b.bench_start
+                        && now.duration_since(start).as_secs_f64() > 2.0
+                    {
+                        b.frames_ms
+                            .push(now.duration_since(prev).as_secs_f64() * 1000.0);
+                    }
+                    if !self.matched.is_empty() {
+                        b.scroll_idx = (b.scroll_idx + 17) % self.matched.len();
+                        self.scroll
+                            .scroll_to_item(b.scroll_idx, ScrollStrategy::Top);
+                    }
+                    if b.last_tick
+                        .is_none_or(|t| now.duration_since(t).as_millis() >= 100)
+                    {
+                        b.last_tick = Some(now);
+                        b.ticks += 1;
+                        let mut updated = 0usize;
+                        for task in &mut self.tasks {
+                            if task.status == 1 {
+                                task.percent = (task.percent + 1) % 100;
+                                updated += 1;
+                                if updated >= b.active_count {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    let elapsed = b
+                        .bench_start
+                        .map_or(0.0, |s| now.duration_since(s).as_secs_f64());
+                    if elapsed >= 2.0 + b.duration_secs as f64 {
+                        let mut lost_terminals = 0usize;
+                        if b.active_count > 0
+                            && let Some(t) = self.tasks.iter_mut().find(|t| t.status == 1)
+                        {
+                            t.status = 4;
+                            t.percent = 100;
+                            if t.status != 4 || t.percent != 100 {
+                                lost_terminals = 1;
+                            }
+                        }
+                        b.frames_ms.sort_by(f64::total_cmp);
+                        let q = |p: f64| -> f64 {
+                            if b.frames_ms.is_empty() {
+                                return 0.0;
+                            }
+                            let idx = ((b.frames_ms.len() as f64 * p) as usize)
+                                .min(b.frames_ms.len() - 1);
+                            (b.frames_ms[idx] * 100.0).round() / 100.0
+                        };
+                        let rec = serde_json::json!({
+                            "startup_ms": (b.first_frame_ms.unwrap_or(0.0) * 100.0).round() / 100.0,
+                            "count": self.tasks.len(),
+                            "active": b.active_count,
+                            "ticks": b.ticks,
+                            "frames": b.frames_ms.len(),
+                            "frame_ms": [q(0.50), q(0.95), q(0.99)],
+                            "lost_terminals": lost_terminals,
+                        })
+                        .to_string();
+                        if let Some(path) = &b.out {
+                            if let Ok(mut f) =
+                                OpenOptions::new().create(true).append(true).open(path)
+                            {
+                                let _ = writeln!(f, "{rec}");
+                            }
+                        } else {
+                            println!("{rec}");
+                        }
+                        b.done = true;
+                        cx.quit();
+                    }
+                }
+                if !b.done {
+                    _window.request_animation_frame();
+                }
+            }
+            self.bench = Some(b);
+        }
         let compact = _window.viewport_size().height < px(620.0);
         let wide = _window.viewport_size().width >= px(1000.0);
         let content = match self.page {
@@ -786,7 +921,7 @@ impl Render for MainView {
                     .px_2()
                     .py_1()
                     .text_size(px(11.0))
-                    .text_color(rgb(0x7c95ba))
+                    .text_color(rgb(0x9eb4d4))
                     .flex_shrink_0()
                     .child("任务筛选"),
             )
@@ -851,7 +986,7 @@ impl Render for MainView {
                     .pt_3()
                     .pb_1()
                     .text_size(px(11.0))
-                    .text_color(rgb(0x7c95ba))
+                    .text_color(rgb(0x9eb4d4))
                     .flex_shrink_0()
                     .child("工具与设置"),
             )
@@ -911,11 +1046,7 @@ impl Render for MainView {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.set_dark(!this.dark, window, cx)
                         }))
-                        .child(div().text_xs().text_color(rgb(0xdbe7f7)).child(if dark {
-                            "切换浅色主题"
-                        } else {
-                            "切换深色主题"
-                        }))
+                        .child(div().text_xs().text_color(rgb(0xdbe7f7)).child("外观主题"))
                         .child(
                             div()
                                 .px(px(6.0))
@@ -924,7 +1055,11 @@ impl Render for MainView {
                                 .bg(rgb(0x2563eb))
                                 .text_size(px(10.0))
                                 .text_color(rgb(0xffffff))
-                                .child(if dark { "深色" } else { "浅色" }),
+                                .child(if dark {
+                                    "深色 · 切换"
+                                } else {
+                                    "浅色 · 切换"
+                                }),
                         ),
                 );
 
@@ -980,7 +1115,7 @@ impl Render for MainView {
                                 notice
                             } else if self.service.is_some() {
                                 let bps = self.records.iter().map(|r| r.bps).sum();
-                                format!("下载总速 {} /s · 独立任务库", Self::fmt_bytes(bps))
+                                format!("下载总速 {}/s · 独立预览库", Self::fmt_bytes(bps))
                             } else {
                                 "本地演示 · 不会实际下载".to_string()
                             }),

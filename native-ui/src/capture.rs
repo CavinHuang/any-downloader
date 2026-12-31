@@ -199,19 +199,22 @@ impl MainView {
             } else {
                 truncate_text(&item.filename, 64)
             };
-            let stream_tag = if is_stream(&item.url, &item.kind) {
+            let stream_tag = if is_stream(&item.url, &item.kind)
+                && !matches!(
+                    item.kind.to_ascii_lowercase().as_str(),
+                    "hls" | "m3u8" | "dash" | "mpd"
+                ) {
                 " · 流媒体"
             } else {
                 ""
             };
-            let meta = format!(
-                "{}{} · {} · {} · 来源: {}",
-                item.kind,
-                stream_tag,
-                item.mime.as_deref().unwrap_or("未知类型"),
-                item.bytes.map_or_else(|| "未知大小".into(), format_bytes),
-                item.source
-            );
+            let mut meta_parts = vec![format!("{}{}", kind_label(&item.kind), stream_tag)];
+            if let Some(mime) = item.mime.as_deref().filter(|m| !m.trim().is_empty()) {
+                meta_parts.push(mime.to_string());
+            }
+            meta_parts.push(item.bytes.map_or_else(|| "大小未知".into(), format_bytes));
+            meta_parts.push(format!("来源：{}", source_label(&item.source)));
+            let meta = meta_parts.join(" · ");
             let item_url = item.url.clone();
             let referer = c.sniff_source.clone();
             box_div = box_div.child(
@@ -883,6 +886,36 @@ fn sanitize_err(raw: &str) -> String {
         "未知错误".into()
     } else {
         truncate_text(&cleaned, 160)
+    }
+}
+
+fn source_label(src: &str) -> &str {
+    match src.to_ascii_lowercase().as_str() {
+        "video" => "视频标签",
+        "audio" => "音频标签",
+        "source" => "媒体源",
+        "link" => "页面链接",
+        "direct" => "直链",
+        "meta" | "og" => "页面元数据",
+        "script" => "脚本提取",
+        other if !other.is_empty() => src,
+        _ => "网页",
+    }
+}
+
+fn kind_label(kind: &str) -> &str {
+    match kind.to_ascii_lowercase().as_str() {
+        "video" => "视频",
+        "hls" | "m3u8" => "HLS 流",
+        "dash" | "mpd" => "DASH 流",
+        "audio" => "音频",
+        "archive" => "压缩包",
+        "binary" => "安装包",
+        "doc" | "file" => "文档",
+        "image" => "图片",
+        "other" => "文件",
+        other if !other.is_empty() => kind,
+        _ => "文件",
     }
 }
 

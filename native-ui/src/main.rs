@@ -5,6 +5,7 @@ mod capture;
 mod demo;
 mod desktop;
 mod live;
+mod migrate;
 mod net;
 mod ops;
 mod prefs;
@@ -62,13 +63,16 @@ fn sync_titlebar_theme(window: &Window, dark: bool) {
 #[cfg(not(target_os = "windows"))]
 fn sync_titlebar_theme(_window: &Window, _dark: bool) {}
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Config {
     demo: bool,
     count: usize,
     active: usize,
     seed: u64,
     dark: bool,
+    bench_secs: u64,
+    bench_out: Option<PathBuf>,
+    started: std::time::Instant,
 }
 
 fn parse_args() -> Config {
@@ -78,6 +82,9 @@ fn parse_args() -> Config {
         active: 8,
         seed: 42,
         dark: false,
+        bench_secs: 0,
+        bench_out: None,
+        started: std::time::Instant::now(),
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -88,6 +95,17 @@ fn parse_args() -> Config {
         match key {
             "--demo" => cfg.demo = true,
             "--dark" => cfg.dark = true,
+            "--bench-secs" => {
+                cfg.demo = true;
+                if let Some(v) = inline.or_else(|| args.next()).and_then(|s| s.parse().ok()) {
+                    cfg.bench_secs = v;
+                }
+            }
+            "--bench-out" => {
+                if let Some(v) = inline.or_else(|| args.next()) {
+                    cfg.bench_out = Some(PathBuf::from(v));
+                }
+            }
             "--count" => {
                 cfg.demo = true;
                 if let Some(v) = inline.or_else(|| args.next()).and_then(|s| s.parse().ok()) {
@@ -184,6 +202,7 @@ fn main() {
     let open_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let open_error_in_app = Arc::clone(&open_error);
     let log_in_app = log_path.clone();
+    let app_cfg = cfg.clone();
     let run_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         gpui_kit::application()
             .with_assets(gpui_kit::assets::Assets)
@@ -197,19 +216,20 @@ fn main() {
                 .detach();
                 let opened_in_win = Arc::clone(&opened_in_app);
                 let log_in_win = log_in_app.clone();
+                let win_cfg = app_cfg.clone();
                 let open_task =
                     gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
                         opened_in_win.store(true, Ordering::SeqCst);
                         append_log(&log_in_win, "window_opened");
                         window.set_window_title("Anything Downloader · 预览");
-                        let mode = if cfg.dark {
+                        let mode = if win_cfg.dark {
                             ThemeMode::Dark
                         } else {
                             ThemeMode::Light
                         };
                         Theme::change(mode, Some(window), cx);
-                        sync_titlebar_theme(window, cfg.dark);
-                        cx.new(|cx| MainView::new(cfg, window, cx))
+                        sync_titlebar_theme(window, win_cfg.dark);
+                        cx.new(|cx| MainView::new(win_cfg.clone(), window, cx))
                     });
                 let opened_in_task = Arc::clone(&opened_in_app);
                 let open_error_in_task = Arc::clone(&open_error_in_app);

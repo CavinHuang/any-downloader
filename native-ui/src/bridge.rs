@@ -307,18 +307,18 @@ impl MainView {
             ));
         }
         if running {
-            actions = actions
-                .child(btn(
-                    "ext-refresh",
-                    "刷新嗅探",
-                    false,
-                    self.dark,
-                    cx,
-                    |s, _, _| {
-                        s.refresh_bridge();
-                    },
-                ))
-                .child(btn(
+            actions = actions.child(btn(
+                "ext-refresh",
+                "刷新嗅探",
+                false,
+                self.dark,
+                cx,
+                |s, _, _| {
+                    s.refresh_bridge();
+                },
+            ));
+            if !self.bridge.items.is_empty() {
+                actions = actions.child(btn(
                     "ext-clear",
                     "清空嗅探",
                     false,
@@ -328,6 +328,7 @@ impl MainView {
                         s.clear_bridge_items();
                     },
                 ));
+            }
         }
 
         let mut ctrl = panel(&p)
@@ -342,7 +343,7 @@ impl MainView {
                 "状态：{status} · 仅监听 127.0.0.1:{DEFAULT_BRIDGE_PORT} · 令牌：{token_desc}"
             )))
             .child(div().text_xs().text_color(rgb(p.muted)).child(format!(
-                "保存目录：{dir_label}（强制本地绝对路径，忽略扩展目录，禁用后处理与代理）"
+                "保存目录：{dir_label}（强制本地路径，禁用代理与后处理）"
             )));
         if self.bridge.last_seen.is_some() {
             ctrl = ctrl.child(

@@ -109,9 +109,9 @@ impl MainView {
                 .child(btn(
                     "desktop-tray-toggle",
                     if tray_on {
-                        "系统托盘：已启用"
+                        "系统托盘：已开启"
                     } else {
-                        "系统托盘：未启用"
+                        "系统托盘：未开启"
                     },
                     tray_on,
                     self.dark,
@@ -121,9 +121,9 @@ impl MainView {
                 .child(btn(
                     "desktop-close-tray",
                     if close_hide {
-                        "关闭时隐藏到托盘：开"
+                        "关闭时隐藏到托盘：已开启"
                     } else {
-                        "关闭时隐藏到托盘：关"
+                        "关闭时隐藏到托盘：未开启"
                     },
                     close_hide,
                     self.dark,
@@ -175,9 +175,9 @@ impl MainView {
                 .child(btn(
                     "desktop-clip-watch",
                     if d.clip_watch {
-                        "剪贴板链接建议：开"
+                        "剪贴板链接建议：已开启"
                     } else {
-                        "剪贴板链接建议：关"
+                        "剪贴板链接建议：未开启"
                     },
                     d.clip_watch,
                     self.dark,
@@ -405,9 +405,29 @@ fn clip_preview(raw: &str) -> String {
     }
 }
 
+pub(super) fn is_window_hidden(w: &Window) -> bool {
+    platform::is_window_hidden(w)
+}
+
+pub(super) fn pick_folder_blocking(initial: &str) -> Option<String> {
+    platform::pick_folder_blocking(initial)
+}
+
+pub(super) fn pick_exe_blocking(title: &str, initial: &str) -> Option<String> {
+    platform::pick_exe_blocking(title, initial)
+}
+
+pub(super) fn pick_json_open_blocking() -> Option<PathBuf> {
+    platform::pick_json_open_blocking()
+}
+
+pub(super) fn pick_json_save_blocking() -> Option<PathBuf> {
+    platform::pick_json_save_blocking()
+}
+
 #[cfg(target_os = "windows")]
 mod platform {
-    use super::{TrayAction, Window};
+    use super::{Path, PathBuf, TrayAction, Window};
     use core::ffi::c_void;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
@@ -415,7 +435,8 @@ mod platform {
         Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        IsIconic, IsWindow, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+        IsIconic, IsWindow, IsWindowVisible, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow,
+        ShowWindow,
     };
     use winreg::RegKey;
     use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
@@ -533,6 +554,49 @@ mod platform {
         true
     }
 
+    pub fn is_window_hidden(w: &Window) -> bool {
+        let Some(hwnd) = live_hwnd(w) else {
+            return false;
+        };
+        // SAFETY: hwnd was verified live via IsWindow on the UI thread.
+        unsafe { IsIconic(hwnd) != 0 || IsWindowVisible(hwnd) == 0 }
+    }
+
+    pub fn pick_folder_blocking(initial: &str) -> Option<String> {
+        let mut dialog = rfd::FileDialog::new().set_title("选择保存目录");
+        let trimmed = initial.trim();
+        if !trimmed.is_empty() && Path::new(trimmed).is_dir() {
+            dialog = dialog.set_directory(trimmed);
+        }
+        dialog.pick_folder().map(|p| p.display().to_string())
+    }
+
+    pub fn pick_exe_blocking(title: &str, initial: &str) -> Option<String> {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title(title)
+            .add_filter("可执行文件", &["exe", "cmd", "bat"]);
+        let trimmed = initial.trim();
+        if let Some(parent) = Path::new(trimmed).parent().filter(|p| p.is_dir()) {
+            dialog = dialog.set_directory(parent);
+        }
+        dialog.pick_file().map(|p| p.display().to_string())
+    }
+
+    pub fn pick_json_open_blocking() -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .set_title("导入任务 JSON")
+            .add_filter("JSON 文件", &["json"])
+            .pick_file()
+    }
+
+    pub fn pick_json_save_blocking() -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .set_title("导出任务 JSON")
+            .set_file_name("anything-tasks.json")
+            .add_filter("JSON 文件", &["json"])
+            .save_file()
+    }
+
     pub fn read_autostart() -> Result<bool, String> {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         let key = match hkcu.open_subkey_with_flags(RUN_KEY, KEY_READ) {
@@ -574,7 +638,7 @@ mod platform {
 
 #[cfg(not(target_os = "windows"))]
 mod platform {
-    use super::{TrayAction, Window};
+    use super::{PathBuf, TrayAction, Window};
     pub const SUPPORTED: bool = false;
     pub struct TrayHandle;
     pub fn create_tray() -> Result<TrayHandle, String> {
@@ -588,6 +652,21 @@ mod platform {
     }
     pub fn show_window(_: &Window) -> bool {
         false
+    }
+    pub fn is_window_hidden(_: &Window) -> bool {
+        false
+    }
+    pub fn pick_folder_blocking(_: &str) -> Option<String> {
+        None
+    }
+    pub fn pick_exe_blocking(_: &str, _: &str) -> Option<String> {
+        None
+    }
+    pub fn pick_json_open_blocking() -> Option<PathBuf> {
+        None
+    }
+    pub fn pick_json_save_blocking() -> Option<PathBuf> {
+        None
     }
     pub fn read_autostart() -> Result<bool, String> {
         Ok(false)

@@ -761,7 +761,33 @@ impl MainView {
                         "内存预览路径"
                     })),
             )
-            .child(div().w_full().min_w_0().child(Input::new(&self.dir)));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .min_w_0()
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.dir)))
+                    .children((real && cfg!(target_os = "windows")).then(|| {
+                        btn("cr-dir-pick", "浏览...", false, dark, cx, |s, _w, cx| {
+                            let initial = s.dir.read(cx).value().to_string();
+                            s.job(move |_engine, ui| async move {
+                                let picked = tokio::task::spawn_blocking(move || {
+                                    desktop::pick_folder_blocking(&initial)
+                                })
+                                .await
+                                .ok()
+                                .flatten();
+                                if let Some(dir) = picked {
+                                    ui.post(move |s, w, cx| {
+                                        s.dir.update(cx, |i, cx| i.set_value(dir, w, cx));
+                                    });
+                                }
+                            });
+                        })
+                    })),
+            );
         if real {
             dir_card = dir_card.child(div().text_xs().text_color(rgb(p.muted)).child(format!(
                 "留空默认保存到：{}",
@@ -901,9 +927,9 @@ impl MainView {
             .child(btn(
                 "dt-to-prog",
                 if item.status == 4 {
-                    "完成页"
+                    "查看完成"
                 } else {
-                    "进度页"
+                    "查看进度"
                 },
                 false,
                 dark,
@@ -946,7 +972,7 @@ impl MainView {
                 .child(kv_row("保存目录", save_dir, &p))
                 .child(kv_row(
                     "分段配置",
-                    format!("{} 分段 · 任务索引 #{}", self.segments, idx + 1),
+                    format!("{} 分段 · 任务 #{}", self.segments, idx + 1),
                     &p,
                 ))
                 .child(

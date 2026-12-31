@@ -380,9 +380,11 @@ impl MainView {
     }
 
     fn common_tab(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let cur_bps = self.prefs.bps.read(cx).value().trim().to_string();
         let mut bps_row = line();
         for (id, name, val) in BPS_PRESETS {
-            bps_row = bps_row.child(btn(id, name, false, self.dark, cx, move |s, w, cx| {
+            let active = cur_bps == val || (val == "0" && cur_bps.is_empty());
+            bps_row = bps_row.child(btn(id, name, active, self.dark, cx, move |s, w, cx| {
                 s.prefs
                     .bps
                     .update(cx, |i, cx| i.set_value(val.to_string(), w, cx));
@@ -393,6 +395,31 @@ impl MainView {
             .child(
                 line()
                     .child(div().flex_1().min_w_0().child(Input::new(&self.dir)))
+                    .children(cfg!(target_os = "windows").then(|| {
+                        btn(
+                            "prefs-dir-pick",
+                            "浏览...",
+                            false,
+                            self.dark,
+                            cx,
+                            |s, _w, cx| {
+                                let initial = s.dir.read(cx).value().to_string();
+                                s.job(move |_engine, ui| async move {
+                                    let picked = tokio::task::spawn_blocking(move || {
+                                        desktop::pick_folder_blocking(&initial)
+                                    })
+                                    .await
+                                    .ok()
+                                    .flatten();
+                                    if let Some(dir) = picked {
+                                        ui.post(move |s, w, cx| {
+                                            s.dir.update(cx, |i, cx| i.set_value(dir, w, cx));
+                                        });
+                                    }
+                                });
+                            },
+                        )
+                    }))
                     .child(btn(
                         "prefs-dir-default",
                         "恢复默认",
@@ -493,7 +520,7 @@ impl MainView {
             .child(lbl("代理模式", p.muted))
             .child(modes)
             .child(lbl(
-                "代理地址（仅支持 http/https/socks5/socks5h，禁止包含账号密码）",
+                "代理地址（仅“自定义”模式生效；支持 http/https/socks5/socks5h，禁止含账号密码）",
                 p.muted,
             ))
             .child(Input::new(&self.proxy))
@@ -510,9 +537,85 @@ impl MainView {
         }
         panel(p)
             .child(lbl("yt-dlp 可执行文件路径", p.muted))
-            .child(Input::new(&self.prefs.yt_dlp))
+            .child(
+                line()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.prefs.yt_dlp)),
+                    )
+                    .children(cfg!(target_os = "windows").then(|| {
+                        btn(
+                            "prefs-ytdlp-pick",
+                            "浏览...",
+                            false,
+                            self.dark,
+                            cx,
+                            |s, _w, cx| {
+                                let initial = s.prefs.yt_dlp.read(cx).value().to_string();
+                                s.job(move |_engine, ui| async move {
+                                    let picked = tokio::task::spawn_blocking(move || {
+                                        desktop::pick_exe_blocking(
+                                            "选择 yt-dlp 可执行文件",
+                                            &initial,
+                                        )
+                                    })
+                                    .await
+                                    .ok()
+                                    .flatten();
+                                    if let Some(p) = picked {
+                                        ui.post(move |s, w, cx| {
+                                            s.prefs
+                                                .yt_dlp
+                                                .update(cx, |i, cx| i.set_value(p, w, cx));
+                                        });
+                                    }
+                                });
+                            },
+                        )
+                    })),
+            )
             .child(lbl("ffmpeg 可执行文件路径", p.muted))
-            .child(Input::new(&self.prefs.ffmpeg))
+            .child(
+                line()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.prefs.ffmpeg)),
+                    )
+                    .children(cfg!(target_os = "windows").then(|| {
+                        btn(
+                            "prefs-ffmpeg-pick",
+                            "浏览...",
+                            false,
+                            self.dark,
+                            cx,
+                            |s, _w, cx| {
+                                let initial = s.prefs.ffmpeg.read(cx).value().to_string();
+                                s.job(move |_engine, ui| async move {
+                                    let picked = tokio::task::spawn_blocking(move || {
+                                        desktop::pick_exe_blocking(
+                                            "选择 ffmpeg 可执行文件",
+                                            &initial,
+                                        )
+                                    })
+                                    .await
+                                    .ok()
+                                    .flatten();
+                                    if let Some(p) = picked {
+                                        ui.post(move |s, w, cx| {
+                                            s.prefs
+                                                .ffmpeg
+                                                .update(cx, |i, cx| i.set_value(p, w, cx));
+                                        });
+                                    }
+                                });
+                            },
+                        )
+                    })),
+            )
             .child(lbl("默认媒体画质", p.muted))
             .child(Input::new(&self.prefs.quality))
             .child(qrow)
@@ -546,40 +649,129 @@ impl MainView {
     }
 
     fn advanced_tab(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
-        panel(p)
-            .child(lbl("同名文件冲突策略", p.muted))
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
             .child(
-                line()
-                    .child(btn(
-                        "prefs-conflict-rename",
-                        "自动重命名",
-                        self.prefs.conflict == "rename",
+                panel(p)
+                    .child(lbl("同名文件冲突策略", p.muted))
+                    .child(
+                        line()
+                            .child(btn(
+                                "prefs-conflict-rename",
+                                "自动重命名",
+                                self.prefs.conflict == "rename",
+                                self.dark,
+                                cx,
+                                |s, _w, _cx| s.prefs.conflict = "rename",
+                            ))
+                            .child(btn(
+                                "prefs-conflict-skip",
+                                "跳过已存在",
+                                self.prefs.conflict == "skip",
+                                self.dark,
+                                cx,
+                                |s, _w, _cx| s.prefs.conflict = "skip",
+                            )),
+                    )
+                    .child(lbl("文件属性", p.muted))
+                    .child(line().child(btn(
+                        "prefs-mtime-toggle",
+                        if self.prefs.preserve_mtime {
+                            "保留修改时间：开"
+                        } else {
+                            "保留修改时间：关"
+                        },
+                        self.prefs.preserve_mtime,
                         self.dark,
                         cx,
-                        |s, _w, _cx| s.prefs.conflict = "rename",
-                    ))
-                    .child(btn(
-                        "prefs-conflict-skip",
-                        "跳过已存在",
-                        self.prefs.conflict == "skip",
-                        self.dark,
-                        cx,
-                        |s, _w, _cx| s.prefs.conflict = "skip",
-                    )),
+                        |s, _w, _cx| s.prefs.preserve_mtime = !s.prefs.preserve_mtime,
+                    ))),
             )
-            .child(lbl("文件属性", p.muted))
-            .child(line().child(btn(
-                "prefs-mtime-toggle",
-                if self.prefs.preserve_mtime {
-                    "保留修改时间：开"
-                } else {
-                    "保留修改时间：关"
-                },
-                self.prefs.preserve_mtime,
-                self.dark,
-                cx,
-                |s, _w, _cx| s.prefs.preserve_mtime = !s.prefs.preserve_mtime,
-            )))
+            .child(
+                panel(p)
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(rgb(p.fg))
+                            .child("任务备份与导入导出"),
+                    )
+                    .child(lbl(
+                        "导出仅包含链接、目录、文件名与类型，不含 Cookie、令牌或请求头；导入任务默认保存为暂停态。",
+                        p.muted,
+                    ))
+                    .child(
+                        line()
+                            .child(btn(
+                                "prefs-export-json",
+                                "导出任务 (JSON)",
+                                false,
+                                self.dark,
+                                cx,
+                                |s, _w, _cx| {
+                                    s.job(move |engine, ui| async move {
+                                        let Some(path) =
+                                            tokio::task::spawn_blocking(desktop::pick_json_save_blocking)
+                                                .await
+                                                .ok()
+                                                .flatten()
+                                        else {
+                                            return;
+                                        };
+                                        let res = migrate::export_tasks_json(&engine, &path).await;
+                                        ui.post(move |s, _w, _cx| match res {
+                                            Ok(n) => s.set_status(&format!("已导出 {n} 条任务到 JSON")),
+                                            Err(e) => s.set_status(&format!("导出失败：{e}")),
+                                        });
+                                    });
+                                },
+                            ))
+                            .child(btn(
+                                "prefs-import-json",
+                                "导入任务 (JSON)",
+                                false,
+                                self.dark,
+                                cx,
+                                |s, _w, cx| {
+                                    let raw_dir = s.dir.read(cx).value().trim().to_string();
+                                    let fallback_dir = if !raw_dir.is_empty()
+                                        && Path::new(&raw_dir).is_absolute()
+                                    {
+                                        raw_dir
+                                    } else {
+                                        default_dir()
+                                    };
+                                    s.job(move |engine, ui| async move {
+                                        let Some(path) =
+                                            tokio::task::spawn_blocking(desktop::pick_json_open_blocking)
+                                                .await
+                                                .ok()
+                                                .flatten()
+                                        else {
+                                            return;
+                                        };
+                                        let res = migrate::import_tasks_json(
+                                            &engine,
+                                            &path,
+                                            &fallback_dir,
+                                        )
+                                        .await;
+                                        ui.post(move |s, _w, _cx| match res {
+                                            Ok((imp, skip)) => {
+                                                s.resync();
+                                                s.set_status(&format!(
+                                                    "已导入 {imp} 条任务（暂停态），跳过 {skip} 条"
+                                                ));
+                                            }
+                                            Err(e) => s.set_status(&format!("导入失败：{e}")),
+                                        });
+                                    });
+                                },
+                            )),
+                    ),
+            )
     }
 
     fn about_tab(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
@@ -593,7 +785,7 @@ impl MainView {
                 div()
                     .text_sm()
                     .text_color(rgb(p.fg))
-                    .child("Any Downloader"),
+                    .child("Anything Downloader"),
             )
             .child(lbl(
                 format!("当前版本：v{}", env!("CARGO_PKG_VERSION")),

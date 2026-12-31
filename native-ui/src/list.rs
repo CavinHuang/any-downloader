@@ -36,9 +36,9 @@ fn action_meta(status: usize) -> (&'static str, bool) {
 
 fn sort_label(sort: usize) -> &'static str {
     match sort {
-        1 => "排序:名称",
-        2 => "排序:进度",
-        _ => "排序:默认",
+        1 => "排序：名称",
+        2 => "排序：进度",
+        _ => "排序：默认",
     }
 }
 
@@ -134,9 +134,9 @@ impl MainView {
             .child(btn(
                 "list-density",
                 if self.compact {
-                    "密度:紧凑"
+                    "布局：紧凑"
                 } else {
-                    "密度:舒适"
+                    "布局：舒适"
                 },
                 false,
                 self.dark,

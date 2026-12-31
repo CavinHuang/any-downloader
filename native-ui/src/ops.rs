@@ -15,9 +15,10 @@ pub(super) struct State {
 impl State {
     pub(super) fn new(w: &mut Window, cx: &mut Context<MainView>) -> Self {
         Self {
-            name_in: cx.new(|cx| InputState::new(w, cx).placeholder("新文件名（需先暂停）")),
-            url_in: cx
-                .new(|cx| InputState::new(w, cx).placeholder("新直链 http/https（需先暂停）")),
+            name_in: cx.new(|cx| InputState::new(w, cx).placeholder("新文件名（下载中需先暂停）")),
+            url_in: cx.new(|cx| {
+                InputState::new(w, cx).placeholder("新直链 http/https（下载中需先暂停）")
+            }),
             rate_in: cx
                 .new(|cx| InputState::new(w, cx).placeholder("限速 KB/s（空或 0 恢复默认）")),
             filled_name: None,
@@ -65,6 +66,7 @@ impl MainView {
         };
         let id = rec.id.clone();
         let status = rec.status;
+        let priority = rec.priority;
         let mut quick = line()
             .child(btn(
                 format!("ops-open-{id}"),
@@ -191,19 +193,26 @@ impl MainView {
                     .child("提示：下载中任务需先暂停再重命名或更换链接"),
             );
         }
-        root.child(self.ops_queue_row(&id, status, &p, cx))
+        root.child(self.ops_queue_row(&id, status, priority, &p, cx))
             .child(self.ops_rate_box(&id, status, &p, cx))
             .child(self.ops_remove_box(&id, status, &p, cx))
     }
 
-    fn ops_queue_row(&self, id: &str, status: usize, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn ops_queue_row(
+        &self,
+        id: &str,
+        status: usize,
+        current_prio: i32,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let mut row = line().child(div().text_xs().text_color(rgb(p.muted)).child("优先级"));
         for (prio, label) in [(-1, "低优先"), (0, "普通"), (1, "高优先")] {
             let tid = id.to_string();
             row = row.child(btn(
                 format!("ops-prio-{id}-{prio}"),
                 label,
-                false,
+                prio == current_prio,
                 self.dark,
                 cx,
                 move |s, _w, _cx| s.ops_set_priority(&tid, prio, label),

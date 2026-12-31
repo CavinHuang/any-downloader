@@ -6,7 +6,7 @@
 |---|---|---|---|
 |D00|[清单](inventory.md) 134d6c6|C00 清单覆盖通过|不适用，只有清单|
 |D01|Windows 候选已构建|编译与启动通过|U01 初检通过，跨 DPI、输入法待测|
-|D02|虚拟列表与筛选已交付，持续开发|未做原生性能对比|U02 滚动和搜索初检通过|
+|D02|虚拟列表、筛选与隐藏窗口降频已交付|C02 原生 10k/32 基准 p95=18.49 ms、最小化零增长；同口径 Tauri 对比待补|U02 滚动和搜索初检通过|
 |D03|Windows 独立预览接入 dl-engine|本地 HTTP 闭环通过，积压与异常退出待补测|U03 七张截图初检通过|
 |D04–05|全功能接入已交付（高级操作/嗅探/HLS/确认流）|C04–05 本地集成 28 项通过，异常强杀与媒体合并全集待补测|U04–05 静态复核无硬性阻断，动态/IME/多 DPI 待补|
 |D06–07|设置持久化/诊断/扩展 HTTP 桥接与桌面集成已交付|本地协议/隔离/注册表未污染已核，跨平台与无闪窗待补|U06 静态复核无硬性阻断，U07 托盘与重连待实测|
@@ -70,3 +70,23 @@ Antigravity 两条开发线并行交付，Codex 复审后集成。Windows 标题
 - **Windows 隔离冒烟实测**：`125%` DPI，浅色 `1332×853` 客户区（1350×900 外框）与深色 `1062×673` 客户区（1080×720 外框），使用独立 `ANYTHING_GPUI_ROOT=.smoke/d04-root` 和本地 HTTP 服务。完成 `demo.bin` 下载并逐字节核对一致，验证详情页高级操作面板、本地 `page.html` 嗅探发现 4 条资源、网络诊断初始未自动请求、设置 5 页签、扩展桥接按需启停及脱敏令牌（`9d0d8812…8f38`）。两次运行退出码均为 `0`，启动日志无 panic，注册表 `HKCU\...\Run\AnythingGPUIpreview` 无残留。
 - **独立 UI 审查**：只读子会话在未读取源码的情况下审查全部 13 张 `.smoke/d04/*.png` 截图。结论：**无硬性阻断问题**，中文显示正常、扩展令牌已脱敏、网络诊断无虚假数据、深色小窗口控件完整可达；记录 2 项静态观测提示（详情页因脚本下滚 16 格截图使顶边滚入标题栏、窄窗输入框显示长路径无省略号）及若干轻微打磨建议（品牌名统一、侧栏分组标题提亮、优先级/限速预设选中态、代理禁用态、禁用/空态文案等），留待后续体验打磨批次处理。
 - **尚未完成**：正式版仍保留 `v0.8.3`；安装包/自动更新、跨平台实机验证、与 `v0.8.3` 的原生性能对比基准（C02）、以及 U01–U07 动态/IME/多 DPI/托盘/扩展重连验收仍待执行。
+
+## 2026-12-31 · UI 打磨、原生选择器、导入导出/迁库、隐藏降频、压测与 C02 原生基准
+
+- **新增能力**：
+  - `native-ui/src/migrate.rs`：实现不含敏感头的 JSON 任务导出/导入（默认暂停态、路径与协议校验）及 v0.8.x SQLite 只读拷贝校验、备份迁移与回退函数。
+  - `native-ui/src/desktop.rs`：补齐 Windows 原生 `rfd` 目录/可执行文件/JSON 选择器（接入新建页、设置页常规/媒体/高级）与隐藏/最小化窗口检测；`shell.rs` 启用后台降频（隐藏时轮询降为 1 Hz、托盘保持 5 Hz）。
+  - `native-ui/src/service.rs` 与 `ops.rs`：新增 `Record::priority` 并在详情页高亮当前优先级；同步完成 U04–U06 复核提出的打磨项（侧栏分组标题提亮、`外观主题`/`0 B/s`/`排序：默认`/`布局：舒适`/`Anything Downloader`、`不限` 预设高亮、代理提示文案、空嗅探列表隐藏 `清空嗅探`、嗅探类型与来源全中文化、桌面集成开关文案统一为 `已开启`/`未开启`）。
+  - `main.rs` 与 `shell.rs`：新增可选 `--bench-secs` / `--bench-out` 基准回放模式。
+- **候选可执行文件**：`E:\cargo-target\release\anything-native-preview.exe`，最终 SHA256 为 `883763DEEB20292ED0E2D9E68A434FD10FA4A0C0C8EB5D731124EC522C8826D4`。C02 性能基准采样于 `capture.rs` `source_label` 15 行本地化微调前的版本（SHA256 `3435EB699E64CDA1C5C04E1160B995867B7C12B77A9B4FFF69F66E5B058F12F0`，详见 [性能基准报告](perf-benchmark.md) 与 [原始数据](gpui-perf.jsonl)）。
+- **自动化验证**：
+  - `native-ui`：`cargo +1.100.1 fmt --check`、`rustfmt +1.100.1 --edition 2024 --check src/shell.rs`、`cargo +1.100.1 clippy --release --locked --all-targets -- -D warnings` 全部通过（零警告）。
+  - `native-ui` 测试：`cargo +1.100.1 test --release --locked` **33 passed, 0 failed**（新增 `name_collision_rename_and_skip_policies`、`crash_recovery_from_stale_downloading_row`、`event_backlog_and_rapid_progress_preserves_terminal_state`、`export_import_json_and_v08_db_migration_with_rollback` 及 `migrate` 校验单测）。
+  - 既有工作区回归：`cargo test --workspace --locked` **201 passed, 0 failed, 3 ignored**；`node scripts/test_extension_transport.cjs`、`node scripts/test_extension_ui.cjs` 及 `ui` `npm run test:store`（11/11）全部通过。
+- **C02 性能摘要（Windows 11 / Ryzen 5 7600X / 31.2 GB / 125% DPI）**：
+  - 10,000 任务 + 32 活动 60 Hz 连续滚动回放（3 轮中位数）：首帧 **354.95 ms**，帧间隔 **p50 16.70 / p95 18.49 / p99 19.31 ms**，工作集 **84.47 MB**（峰值 88.93 MB），终态丢失 **0**。
+  - 真实 SQLite 10,000 条冷启动：首窗 **392.98 ms**，前台 WS **98.23 MB** / Private **105.84 MB**；最小化静置 10 s 私有内存增量 **0.00 MB**，单核 CPU **0.62%**。
+  - 未启动旧版 Tauri `dl-app.exe` 进行同口径对比（因其启动会无条件执行 `nm::ensure_registered()` 改动 HKCU 注册表）。
+- **独立 UI 复核**：重抓全部 13 张 `.smoke/d04/*.png` 后由独立只读子会话复审；首轮检出 `11-extension-started.png` 因说明行缩短导致脚本未点中 `启动桥接` 以及 `03-sniff-live.png` “来源”未中文化，已修复并重抓重审，最终结论 **通过**（令牌脱敏 `21b9b535…8880`、空嗅探列表隐藏 `清空嗅探`、嗅探类型与来源全中文化均已核实；残留轻微标点/禁用态建议记录待后续处理）。
+- **打包**：本地 `.smoke/Anything-GPUI-full-windows-x64.zip` 与 `.smoke/Anything-GPUI-full-screenshots.zip` 已按本轮构建更新。
+- **尚未完成**：安装包/签名/自动更新（D08–D09）、macOS/Linux 实机验证、同口径 Tauri 桌面端性能对比及 60 s 长跑/ETW 测量、U01–U07 动态/IME/多 DPI/托盘/扩展重连验收。

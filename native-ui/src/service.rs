@@ -51,6 +51,7 @@ pub struct Record {
     pub downloaded: u64,
     pub total: Option<u64>,
     pub bps: u64,
+    pub priority: i32,
     pub error: String,
 }
 
@@ -847,6 +848,7 @@ fn task_to_record(task: &Task, prev: Option<&Record>, prev_status: Option<&TaskS
         downloaded,
         total,
         bps,
+        priority: task.priority,
         error,
     }
 }
