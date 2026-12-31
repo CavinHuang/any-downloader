@@ -43,7 +43,7 @@ fn sort_label(sort: usize) -> &'static str {
 }
 
 impl MainView {
-    pub(super) fn list(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn list(&self, wide: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::of(self.dark);
         let filter_name = STATUS.get(self.filter).copied().unwrap_or("全部");
         let title = if self.filter == 0 {
@@ -309,6 +309,14 @@ impl MainView {
             )
             .child(div().flex_1().min_w_0().child("任务名称"))
             .child(div().w(px(104.)).flex_shrink_0().child("进度"))
+            .children(wide.then(|| {
+                div()
+                    .w(px(90.))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_end()
+                    .child("速度 · 示例")
+            }))
             .child(
                 div()
                     .w(px(54.))
@@ -338,11 +346,11 @@ impl MainView {
                     gpui_kit::uniform_list(
                         "tasks",
                         self.matched.len(),
-                        cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                        cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                             range
                                 .filter_map(|pos| {
                                     let idx = *this.matched.get(pos)?;
-                                    Some(this.task_row(idx, cx))
+                                    Some(this.task_row(idx, wide, cx))
                                 })
                                 .collect::<Vec<_>>()
                         }),
@@ -583,7 +591,7 @@ impl MainView {
             .child(actions)
     }
 
-    fn task_row(&self, idx: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn task_row(&self, idx: usize, wide: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = Palette::of(self.dark);
         let item = &self.tasks[idx];
         let checked = self.selected.contains(&idx);
@@ -592,6 +600,23 @@ impl MainView {
         let (act_label, act_primary) = action_meta(item.status);
         let status_text = STATUS.get(item.status).copied().unwrap_or("未知");
         let row_h = if self.compact { 42. } else { 56. };
+        let speed_col = wide.then(|| {
+            let text = if item.status == 1 {
+                format!(
+                    "{:.1} MB/s",
+                    1.8 + (((idx % 27) * 13 + 5) % 27) as f32 * 0.7
+                )
+            } else {
+                String::new()
+            };
+            div()
+                .w(px(90.))
+                .flex_shrink_0()
+                .flex()
+                .justify_end()
+                .text_xs()
+                .child(text)
+        });
 
         let check = div()
             .id(("chk", idx))
@@ -808,6 +833,7 @@ impl MainView {
             .child(check)
             .child(info)
             .child(progress)
+            .children(speed_col)
             .child(badge)
             .child(act)
             .into_any_element()

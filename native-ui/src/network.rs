@@ -534,6 +534,8 @@ impl MainView {
                 cx,
                 |s, _, _| {
                     s.probe = 1;
+                    s.service_rounds = [0; 12];
+                    s.speed_round = 0;
                     s.notice = "已生成第 1 轮离线样例诊断报告（未执行真实联网）".into();
                 },
             ));
@@ -547,6 +549,8 @@ impl MainView {
                     cx,
                     |s, _, _| {
                         s.probe = 0;
+                        s.service_rounds = [0; 12];
+                        s.speed_round = 0;
                         s.notice = "已清空诊断样例报告".into();
                     },
                 ))
@@ -559,6 +563,8 @@ impl MainView {
                     |s, _, _| {
                         let next = s.probe.saturating_add(1);
                         s.probe = next;
+                        s.service_rounds = [0; 12];
+                        s.speed_round = 0;
                         s.notice = format!("已刷新第 {next} 轮离线样例诊断报告（未联网）");
                     },
                 ));
@@ -625,6 +631,8 @@ impl MainView {
                 cx,
                 |s, _, _| {
                     s.probe = 1;
+                    s.service_rounds = [0; 12];
+                    s.speed_round = 0;
                     s.notice = "已生成第 1 轮离线样例诊断报告（未执行真实联网）".into();
                 },
             );
@@ -641,7 +649,14 @@ impl MainView {
         let results: Vec<(usize, &'static str, u8)> = SERVICES
             .iter()
             .enumerate()
-            .map(|(i, s)| sample_service(probe, i, proxy_on, s.base_ms))
+            .map(|(i, s)| {
+                sample_service(
+                    probe.saturating_add(self.service_rounds[i]),
+                    i,
+                    proxy_on,
+                    s.base_ms,
+                )
+            })
             .collect();
         let ok_n = results.iter().filter(|r| r.2 == 0).count();
         let slow_n = results.iter().filter(|r| r.2 == 1).count();
@@ -716,7 +731,8 @@ impl MainView {
             .child(kv_card("首选 DNS (样例)", "203.0.113.53 · DoH".into(), &p))
             .child(kv_card("代理通道", proxy_desc, &p))
             .child(kv_card("协议与 MTU", "IPv4/IPv6 · MTU 1500".into(), &p));
-        let (down, up, jitter, loss) = sample_speed(probe, proxy_on);
+        let (down, up, jitter, loss) =
+            sample_speed(probe.saturating_add(self.speed_round), proxy_on);
         let speed_btn = btn(
             "net-speed",
             "重测速率",
@@ -724,8 +740,8 @@ impl MainView {
             self.dark,
             cx,
             |s, _, _| {
-                let next = s.probe.saturating_add(1);
-                s.probe = next;
+                s.speed_round = s.speed_round.saturating_add(1);
+                let next = s.probe.saturating_add(s.speed_round);
                 let (d, u, j, _) = sample_speed(next, s.flags[3]);
                 s.notice = format!(
                     "测速样例已更新（轮次 #{next}）：下行 {}.{} MB/s · 上行 {}.{} MB/s · 抖动 {}.{} ms",
@@ -842,8 +858,8 @@ impl MainView {
                     self.dark,
                     cx,
                     move |s, _, _| {
-                        let next = s.probe.saturating_add(1);
-                        s.probe = next;
+                        s.service_rounds[idx] = s.service_rounds[idx].saturating_add(1);
+                        let next = s.probe.saturating_add(s.service_rounds[idx]);
                         let (m, l, _) = sample_service(next, idx, s.flags[3], base);
                         let desc = if m == 0 {
                             l.to_string()

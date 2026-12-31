@@ -89,6 +89,8 @@ struct MainView {
     limit: usize,
     segments: usize,
     probe: usize,
+    service_rounds: [usize; 12],
+    speed_round: usize,
     notice: String,
     _input_sub: Subscription,
 }
@@ -231,6 +233,16 @@ impl MainView {
             if ctrl && k.key.eq_ignore_ascii_case("n") {
                 this.go(1);
                 cx.notify();
+            } else if ctrl && k.key.eq_ignore_ascii_case("k") {
+                if this.page != 0 {
+                    this.go(0);
+                }
+                this.input.read(cx).focus_handle(cx).focus(_window, cx);
+                cx.notify();
+            } else if ctrl && k.key.eq_ignore_ascii_case("l") {
+                this.go(1);
+                this.link.read(cx).focus_handle(cx).focus(_window, cx);
+                cx.notify();
             } else if k.key == "escape" {
                 if this.confirm.is_some() {
                     this.confirm = None;
@@ -272,6 +284,8 @@ impl MainView {
             limit: 4,
             segments: 8,
             probe: 0,
+            service_rounds: [0; 12],
+            speed_round: 0,
             notice: String::new(),
             _input_sub,
         };
@@ -341,8 +355,9 @@ impl MainView {
 impl Render for MainView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let compact = _window.viewport_size().height < px(620.0);
+        let wide = _window.viewport_size().width >= px(1000.0);
         let content = match self.page {
-            0 => self.list(cx),
+            0 => self.list(wide, cx),
             1 => self.create(cx),
             2 => self.details(cx),
             3 => self.sniff(cx),
@@ -352,7 +367,7 @@ impl Render for MainView {
             7 => self.confirmation(cx),
             8 => self.progress(cx),
             9 => self.completed(cx),
-            _ => self.list(cx),
+            _ => self.list(wide, cx),
         };
         let p = Palette::of(self.dark);
         let dark = self.dark;
