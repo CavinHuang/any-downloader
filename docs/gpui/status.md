@@ -8,8 +8,8 @@
 |D01|Windows 候选已构建|编译与启动通过|U01 初检通过，跨 DPI、输入法待测|
 |D02|虚拟列表与筛选已交付，持续开发|未做原生性能对比|U02 滚动和搜索初检通过|
 |D03|Windows 独立预览接入 dl-engine|本地 HTTP 闭环通过，积压与异常退出待补测|U03 七张截图初检通过|
-|D04–05|基本操作与详情接入|待完整 C04–05|待 U04–05|
-|D06–07|等待下载闭环|待 C06–07|待 U06–07|
+|D04–05|全功能接入已交付（高级操作/嗅探/HLS/确认流）|C04–05 本地集成 28 项通过，异常强杀与媒体合并全集待补测|U04–05 静态复核无硬性阻断，动态/IME/多 DPI 待补|
+|D06–07|设置持久化/诊断/扩展 HTTP 桥接与桌面集成已交付|本地协议/隔离/注册表未污染已核，跨平台与无闪窗待补|U06 静态复核无硬性阻断，U07 托盘与重连待实测|
 |D08–09|等待系统集成|待 C08–09|待 U08–09|
 
 ## C00 · Codex 独立复核
@@ -56,3 +56,17 @@ Antigravity 两条开发线并行交付，Codex 复审后集成。Windows 标题
 - Windows x64 125% 缩放，1350×900。候选程序 SHA256 为 8733CE56729F110DD9F9D3E3F7C13209F9F3AD9BD6F6A4B300B86523B90B16C1。在隔离目录通过窗口添加本地 HTTP 任务，传输中关窗后 SQLite 为 paused，断点 2506752 字节。重启手动恢复，终态 done，16 MiB 成品逐字节一致。数据库 downloaded_bytes 是节流检查点，完成显示结合终态和总大小。另行回放暂停、恢复和取消确认，验证 canceled 落库。
 - 独立 Antigravity 会话静态复核新建、确认、进度、列表、重启、完成及详情七张截图，未见阻塞问题。截图和候选包保存在本地 .smoke/Anything-GPUI-engine-*.zip。未发布。
 - 仍需覆盖大规模事件积压、强杀恢复、重名冲突、媒体流程与跨平台。设置页代理、限速、并发及网络诊断等尚未接入。
+
+## 2026-12-31 · GPUI 全功能接入（设置/诊断/嗅探/扩展桥接/高级操作/桌面集成）
+
+在 `feature/gpui-0.9` 上集成全部 7 个新增模块（`live.rs`、`bridge.rs`、`capture.rs`、`desktop.rs`、`net.rs`、`ops.rs`、`prefs.rs`），并同步完成浏览器扩展弹窗配对令牌界面（`extension/popup.html`、`extension/popup.js`）。集成期间修正了若干审核问题：`MainView::removed` 的选中集合清理字段、`bridge.rs` / `capture.rs` 空目录回退至隔离预览目录 `service::downloads()`、`net.rs` 退出时自动取消测速任务、`prefs.rs` 的 `preserve_mtime` 默认值对齐引擎（`true`）以及检查更新走 `engine.effective_proxy()`、`flows.rs` 真实模式分片数文案对齐配置。
+
+- **候选可执行文件**：`E:\cargo-target\release\anything-native-preview.exe`，SHA256 为 `B051A1A14F6E3ADEA6F4F31D43F1F35AE53E2B24F17A0241392ED3A0E774F73C`。打包文件为本地 `.smoke/Anything-GPUI-full-windows-x64.zip` 与 `.smoke/Anything-GPUI-full-screenshots.zip`。
+- **自动化验证**：
+  - `native-ui`：`cargo +1.100.1 fmt --check`、`rustfmt +1.100.1 --edition 2024 --check src/shell.rs`、`cargo +1.100.1 clippy --release --locked --all-targets -- -D warnings` 全部通过（零警告）。
+  - `native-ui` 测试：`cargo +1.100.1 test --release --locked` **28 passed, 0 failed**，覆盖单元脱敏/校验测试以及 4 组端到端集成测试（设置持久化与引擎生效、重命名/换链/优先级/SHA-256/安全移除保留成品及队列重排、本地网页嗅探与合成 MPEG-TS 分片 HLS 下载合并、HTTP 桥接 Origin 403 / Token 401 / 危险字段拒绝 / 人工确认与目录隔离）。
+  - 既有工作区回归：`cargo test --workspace --locked` **201 passed, 0 failed, 3 ignored**。
+  - 扩展与前端测试：`node scripts/test_extension_transport.cjs` 通过；`node scripts/test_extension_ui.cjs`（使用 Volta `@playwright/test`，新增配对令牌保存/清除及 `#btn-bridge-token-clear` Shift+Tab 焦点环断言）通过；`ui` 目录 `npm run test:store` **11 passed, 0 failed**。
+- **Windows 隔离冒烟实测**：`125%` DPI，浅色 `1332×853` 客户区（1350×900 外框）与深色 `1062×673` 客户区（1080×720 外框），使用独立 `ANYTHING_GPUI_ROOT=.smoke/d04-root` 和本地 HTTP 服务。完成 `demo.bin` 下载并逐字节核对一致，验证详情页高级操作面板、本地 `page.html` 嗅探发现 4 条资源、网络诊断初始未自动请求、设置 5 页签、扩展桥接按需启停及脱敏令牌（`9d0d8812…8f38`）。两次运行退出码均为 `0`，启动日志无 panic，注册表 `HKCU\...\Run\AnythingGPUIpreview` 无残留。
+- **独立 UI 审查**：只读子会话在未读取源码的情况下审查全部 13 张 `.smoke/d04/*.png` 截图。结论：**无硬性阻断问题**，中文显示正常、扩展令牌已脱敏、网络诊断无虚假数据、深色小窗口控件完整可达；记录 2 项静态观测提示（详情页因脚本下滚 16 格截图使顶边滚入标题栏、窄窗输入框显示长路径无省略号）及若干轻微打磨建议（品牌名统一、侧栏分组标题提亮、优先级/限速预设选中态、代理禁用态、禁用/空态文案等），留待后续体验打磨批次处理。
+- **尚未完成**：正式版仍保留 `v0.8.3`；安装包/自动更新、跨平台实机验证、与 `v0.8.3` 的原生性能对比基准（C02）、以及 U01–U07 动态/IME/多 DPI/托盘/扩展重连验收仍待执行。

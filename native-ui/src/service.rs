@@ -24,8 +24,10 @@ const SHUTDOWN_PAUSE_TIMEOUT: Duration = Duration::from_secs(3);
 const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 const DROP_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Clone)]
 pub enum Action {
+    Job(Box<dyn FnOnce(Engine) + Send>),
+    Resync,
+    Forget(String),
     Add {
         urls: Vec<String>,
         dir: String,
@@ -504,6 +506,15 @@ async fn handle_action(
     task_statuses: &mut HashMap<String, TaskStatus>,
 ) {
     match action {
+        Action::Job(run) => run(engine.clone()),
+        Action::Resync => resync_all(engine, shared, task_statuses).await,
+        Action::Forget(id) => {
+            task_statuses.remove(&id);
+            let mut state = lock_unpoisoned(shared);
+            state.pending.remove(&id);
+            state.known.remove(&id);
+            state.pending_order.retain(|v| v != &id);
+        }
         Action::Add { urls, dir, paused } => {
             handle_add(engine, urls, dir, paused, shared, task_statuses).await;
         }

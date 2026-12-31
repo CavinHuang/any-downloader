@@ -132,7 +132,7 @@ fn kv_row(label: &'static str, value: impl Into<SharedString>, p: &Palette) -> D
         )
 }
 
-fn page_frame(
+pub(super) fn page_frame(
     scroll_id: &'static str,
     title: &'static str,
     subtitle: impl Into<SharedString>,
@@ -622,12 +622,8 @@ impl MainView {
                         .flex_col()
                         .child(div().text_sm().font_medium().child("高级选项"))
                         .child(div().text_xs().text_color(rgb(p.muted)).child(format!(
-                            "{} · {}",
-                            if real {
-                                "自动分段".to_string()
-                            } else {
-                                format!("{} 线程分段", self.segments)
-                            },
+                            "{} 线程分段 · {}",
+                            self.segments,
                             if self.flags[11] {
                                 later_label
                             } else {
@@ -950,11 +946,7 @@ impl MainView {
                 .child(kv_row("保存目录", save_dir, &p))
                 .child(kv_row(
                     "分段配置",
-                    if real {
-                        format!("自动分段 · 任务索引 #{}", idx + 1)
-                    } else {
-                        format!("{} 线程 · 任务索引 #{}", self.segments, idx + 1)
-                    },
+                    format!("{} 分段 · 任务索引 #{}", self.segments, idx + 1),
                     &p,
                 ))
                 .child(
@@ -985,6 +977,7 @@ impl MainView {
                     dark,
                     cx,
                 ))
+                .children(real.then(|| self.task_panel(idx, cx)))
                 .into_any_element(),
         ];
         page_frame(
@@ -1037,12 +1030,8 @@ impl MainView {
                 .child(kv_row(
                     "下载策略",
                     format!(
-                        "{} · {}",
-                        if real {
-                            "自动分段".to_string()
-                        } else {
-                            format!("{} 线程分段", self.segments)
-                        },
+                        "{} 线程分段 · {}",
+                        self.segments,
                         if self.flags[11] {
                             later_label
                         } else {

@@ -67,6 +67,14 @@ struct Item {
 }
 
 struct MainView {
+    ui: UiTx,
+    replies: async_channel::Receiver<UiUpdate>,
+    net: net::State,
+    capture: capture::State,
+    prefs: prefs::State,
+    desktop: desktop::State,
+    ops: ops::State,
+    bridge: bridge::State,
     tasks: Vec<Item>,
     matched: Vec<usize>,
     counts: [usize; 7],
@@ -282,7 +290,16 @@ impl MainView {
         })
         .detach();
 
+        let (tx, replies) = async_channel::bounded(512);
         let mut view = Self {
+            ui: UiTx(tx),
+            replies,
+            net: net::State::new(window, cx),
+            capture: capture::State::new(window, cx),
+            prefs: prefs::State::new(window, cx),
+            desktop: desktop::State::new(window, cx),
+            ops: ops::State::new(window, cx),
+            bridge: bridge::State::new(window, cx),
             tasks,
             matched: Vec::new(),
             counts: [0; 7],
@@ -319,13 +336,22 @@ impl MainView {
         };
         view.refresh();
         if view.service.is_some() {
+            view.load_settings();
+            view.desktop_init(window, cx);
             view.poll(cx);
-            cx.spawn(async move |this, cx| {
+            cx.spawn_in(window, async move |this, cx| {
                 loop {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(100))
                         .await;
-                    if this.update(cx, |s, cx| s.poll(cx)).is_err() {
+                    if this
+                        .update_in(cx, |s, w, cx| {
+                            s.poll(cx);
+                            s.drain_ui(w, cx);
+                            s.desktop_tick(w, cx);
+                        })
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -389,6 +415,7 @@ impl MainView {
 
     fn submit(&mut self, action: Action) {
         let ok_msg = match &action {
+            Action::Job(_) | Action::Resync | Action::Forget(_) => String::new(),
             Action::Add { urls, paused, .. } => {
                 if *paused {
                     format!("已提交 {} 个暂停任务", urls.len())
@@ -615,6 +642,10 @@ impl Render for MainView {
         let compact = _window.viewport_size().height < px(620.0);
         let wide = _window.viewport_size().width >= px(1000.0);
         let content = match self.page {
+            3 if self.service.is_some() => self.live_sniff(cx),
+            4 if self.service.is_some() => self.live_network(cx),
+            5 if self.service.is_some() => self.live_settings(cx),
+            6 if self.service.is_some() => self.live_extension(cx),
             0 => self.list(wide, cx),
             1 => self.create(cx),
             2 => self.details(cx),
@@ -948,7 +979,8 @@ impl Render for MainView {
                             .child(if has_notice {
                                 notice
                             } else if self.service.is_some() {
-                                "实时 HTTP/HTTPS 下载 · 设置与服务项当前为本地模拟".to_string()
+                                let bps = self.records.iter().map(|r| r.bps).sum();
+                                format!("下载总速 {} /s · 独立任务库", Self::fmt_bytes(bps))
                             } else {
                                 "本地演示 · 不会实际下载".to_string()
                             }),

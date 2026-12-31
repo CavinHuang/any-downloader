@@ -10,6 +10,15 @@ publish = false
 [dependencies]
 dl-engine = { path = "../crates/dl-engine" }
 dl-model = { path = "../crates/dl-model" }
+dl-ipc = { path = "../crates/dl-ipc" }
+dl-net = { path = "../crates/dl-net" }
+dl-ytdlp = { path = "../crates/dl-ytdlp" }
+async-channel = "2"
+open = "5"
+reqwest = { version = "0.12", features = ["json"] }
+serde_json = "1"
+tokio-util = "0.7"
+uuid = { version = "1", features = ["v4"] }
 dirs = "5"
 tokio = { version = "1", features = ["full"] }
 url = "2"
@@ -18,7 +27,10 @@ gpui-kit = "=1.2.0"
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "=0.16.0", default-features = false }
 raw-window-handle = "=0.6.2"
-windows-sys = { version = "=0.60.2", features = ["Win32_Graphics_Dwm", "Win32_Foundation"] }
+windows-sys = { version = "=0.60.2", features = ["Win32_Graphics_Dwm", "Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+tray-icon = "0.25.1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+winreg = "0.55"
 
 [dev-dependencies]
 dl-testserver = { path = "../crates/dl-testserver" }

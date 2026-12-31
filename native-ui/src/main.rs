@@ -1,6 +1,15 @@
 #![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
 
+mod bridge;
+mod capture;
 mod demo;
+mod desktop;
+mod live;
+mod net;
+mod ops;
+mod prefs;
+use dl_engine::Engine;
+use live::{UiTx, UiUpdate, line, live_page, panel};
 #[cfg(test)]
 mod engine_tests;
 mod service;

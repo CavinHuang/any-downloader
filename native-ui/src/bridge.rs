@@ -1,0 +1,741 @@
+use super::*;
+use dl_ipc::http_bridge::{BrowserSniffItem, DEFAULT_BRIDGE_PORT, HttpBridgeServer};
+use dl_ipc::{BrowserBatch, ConfirmHandler};
+use dl_model::{CreateContentTask, CreateTask};
+use std::path::Component;
+use std::sync::atomic::{AtomicU64, Ordering};
+use url::Url;
+use uuid::Uuid;
+
+const MAX_BATCH_ITEMS: usize = 64;
+const MAX_PENDING: usize = 32;
+const MAX_DOC_BYTES: usize = 16 * 1024 * 1024;
+const MAX_MIRRORS: usize = 8;
+
+static NEXT_BATCH_ID: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) struct PendingBatch {
+    pub(crate) id: u64,
+    pub(crate) queue: bool,
+    pub(crate) downloads: Vec<CreateTask>,
+    pub(crate) documents: Vec<CreateContentTask>,
+    pub(crate) previews: Vec<String>,
+}
+
+pub(super) struct State {
+    server: Option<HttpBridgeServer>,
+    token: Option<String>,
+    starting: bool,
+    epoch: u64,
+    active_epoch: Arc<AtomicU64>,
+    items: Vec<BrowserSniffItem>,
+    pending: Vec<PendingBatch>,
+    last_seen: Option<i64>,
+}
+
+impl State {
+    pub(super) fn new(_w: &mut Window, _cx: &mut Context<MainView>) -> Self {
+        Self {
+            server: None,
+            token: None,
+            starting: false,
+            epoch: 0,
+            active_epoch: Arc::new(AtomicU64::new(0)),
+            items: Vec::new(),
+            pending: Vec::new(),
+            last_seen: None,
+        }
+    }
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        self.active_epoch.store(u64::MAX, Ordering::Release);
+        if let Some(srv) = self.server.take() {
+            srv.stop();
+        }
+    }
+}
+
+fn parse_http_url(raw: &str) -> Result<Url, String> {
+    let url = Url::parse(raw.trim()).map_err(|_| "无效的链接格式".to_string())?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err("仅支持 http/https 链接".to_string());
+    }
+    Ok(url)
+}
+
+fn validate_safe_filename(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    let bad_char = |c: char| matches!(c, '/' | '\\' | ':' | '\0') || c.is_control();
+    if name.is_empty()
+        || name.len() > 255
+        || matches!(name, "." | "..")
+        || name.chars().any(bad_char)
+    {
+        return Err("文件名包含不安全字符".to_string());
+    }
+    Ok(name.to_string())
+}
+
+fn validate_doc_mime(mime: Option<&str>) -> Result<(), String> {
+    let Some(raw) = mime.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    let essence = raw
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(
+        essence.as_str(),
+        "text/html" | "text/markdown" | "text/x-markdown" | "text/plain"
+    ) {
+        Ok(())
+    } else {
+        Err("不支持的文档类型".to_string())
+    }
+}
+
+pub(crate) fn resolve_local_dir(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    let path = if trimmed.is_empty() {
+        service::downloads()
+    } else {
+        let p = PathBuf::from(trimmed);
+        if p.is_absolute() {
+            p
+        } else {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(p))
+                .map_err(|_| "无法解析本地保存目录")?
+        }
+    };
+    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err("保存目录必须是有效的本地绝对路径");
+    }
+    path.to_str()
+        .map(ToOwned::to_owned)
+        .ok_or("保存目录路径无效")
+}
+
+fn infer_filename(url: &Url) -> String {
+    url.path_segments()
+        .and_then(|segs| segs.rev().find(|s| !s.is_empty()))
+        .filter(|s| s.len() <= 120)
+        .unwrap_or("未命名文件")
+        .to_string()
+}
+
+fn host_of(raw: &str) -> String {
+    Url::parse(raw.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(ToOwned::to_owned))
+        .unwrap_or_else(|| "未知主机".to_string())
+}
+
+fn mask_token(tok: &str) -> String {
+    if tok.is_ascii() && tok.len() >= 12 {
+        format!("{}…{}", &tok[..8], &tok[tok.len() - 4..])
+    } else {
+        "已生成".to_string()
+    }
+}
+
+fn format_size(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = KIB * 1024;
+    const GIB: u64 = MIB * 1024;
+    if bytes >= GIB {
+        format!("{}.{} GB", bytes / GIB, (bytes % GIB) * 10 / GIB)
+    } else if bytes >= MIB {
+        format!("{}.{} MB", bytes / MIB, (bytes % MIB) * 10 / MIB)
+    } else if bytes >= KIB {
+        format!("{}.{} KB", bytes / KIB, (bytes % KIB) * 10 / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+pub(crate) fn validate_batch(mut batch: BrowserBatch) -> Result<PendingBatch, String> {
+    batch.dir = None;
+    let total = batch.downloads.len().saturating_add(batch.documents.len());
+    if total == 0 {
+        return Err("空任务批次".to_string());
+    }
+    if total > MAX_BATCH_ITEMS {
+        return Err("单批任务数量超限".to_string());
+    }
+
+    let mut previews = Vec::with_capacity(total);
+    for task in &mut batch.downloads {
+        let url = parse_http_url(&task.url)?;
+        if task.postprocess.as_ref().is_some_and(|v| !v.is_empty()) {
+            return Err("拒绝包含后处理指令的载荷".to_string());
+        }
+        if task.proxy.as_deref().is_some_and(|p| !p.trim().is_empty()) {
+            return Err("拒绝包含自定义代理的载荷".to_string());
+        }
+        task.postprocess = None;
+        task.proxy = None;
+        task.dir = None;
+        task.url = url.as_str().to_string();
+
+        if let Some(mirrors) = &mut task.mirrors {
+            if mirrors.len() > MAX_MIRRORS {
+                return Err("镜像链接数量超限".to_string());
+            }
+            for m in mirrors.iter_mut() {
+                *m = parse_http_url(m)?.as_str().to_string();
+            }
+        }
+        let name = match task
+            .filename
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => {
+                let clean = validate_safe_filename(raw)?;
+                task.filename = Some(clean.clone());
+                clean
+            }
+            None => {
+                task.filename = None;
+                infer_filename(&url)
+            }
+        };
+        let host = url.host_str().unwrap_or("-");
+        previews.push(format!("[下载] {name} · {host}"));
+    }
+
+    for doc in &mut batch.documents {
+        doc.filename = validate_safe_filename(&doc.filename)?;
+        validate_doc_mime(doc.mime.as_deref())?;
+        if doc.content.len() > MAX_DOC_BYTES {
+            return Err("文档体积超出上限".to_string());
+        }
+        doc.dir = None;
+        let host = match doc
+            .source_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(src) => {
+                let u = parse_http_url(src)?;
+                let h = u.host_str().unwrap_or("-").to_string();
+                doc.source_url = Some(u.as_str().to_string());
+                h
+            }
+            None => {
+                doc.source_url = None;
+                "扩展文档".to_string()
+            }
+        };
+        previews.push(format!("[文档] {} · {host}", doc.filename));
+    }
+
+    Ok(PendingBatch {
+        id: NEXT_BATCH_ID.fetch_add(1, Ordering::Relaxed),
+        queue: batch.queue,
+        downloads: batch.downloads,
+        documents: batch.documents,
+        previews,
+    })
+}
+
+impl MainView {
+    pub(super) fn live_extension(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = Palette::of(self.dark);
+        let running = self.bridge.server.is_some();
+        let status = if running {
+            "运行中"
+        } else if self.bridge.starting {
+            "启动中…"
+        } else {
+            "已停止（按需开启）"
+        };
+        let token_desc = self
+            .bridge
+            .token
+            .as_deref()
+            .map_or_else(|| "未生成（启动后创建随机 UUID）".to_string(), mask_token);
+        let raw_dir = self.dir.read(cx).value().to_string();
+        let dir_label = if raw_dir.trim().is_empty() {
+            "独立预览下载目录"
+        } else {
+            raw_dir.trim()
+        };
+
+        let mut actions = line();
+        if running || self.bridge.starting {
+            actions = actions.child(btn(
+                "ext-stop",
+                "停止桥接",
+                false,
+                self.dark,
+                cx,
+                |s, _, _| {
+                    s.stop_bridge();
+                },
+            ));
+        } else {
+            actions = actions.child(btn(
+                "ext-start",
+                "启动桥接",
+                true,
+                self.dark,
+                cx,
+                |s, _, _| {
+                    s.start_bridge();
+                },
+            ));
+        }
+        if let Some(tok) = self.bridge.token.clone() {
+            actions = actions.child(btn(
+                "ext-copy",
+                "复制令牌",
+                true,
+                self.dark,
+                cx,
+                move |s, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(tok.clone()));
+                    s.notice = "已复制扩展令牌".into();
+                },
+            ));
+        }
+        if running {
+            actions = actions
+                .child(btn(
+                    "ext-refresh",
+                    "刷新嗅探",
+                    false,
+                    self.dark,
+                    cx,
+                    |s, _, _| {
+                        s.refresh_bridge();
+                    },
+                ))
+                .child(btn(
+                    "ext-clear",
+                    "清空嗅探",
+                    false,
+                    self.dark,
+                    cx,
+                    |s, _, _| {
+                        s.clear_bridge_items();
+                    },
+                ));
+        }
+
+        let mut ctrl = panel(&p)
+            .child(
+                div()
+                    .text_sm()
+                    .font_semibold()
+                    .text_color(rgb(p.fg))
+                    .child("本地扩展 HTTP 桥接"),
+            )
+            .child(div().text_xs().text_color(rgb(p.muted)).child(format!(
+                "状态：{status} · 仅监听 127.0.0.1:{DEFAULT_BRIDGE_PORT} · 令牌：{token_desc}"
+            )))
+            .child(div().text_xs().text_color(rgb(p.muted)).child(format!(
+                "保存目录：{dir_label}（强制本地绝对路径，忽略扩展目录，禁用后处理与代理）"
+            )));
+        if self.bridge.last_seen.is_some() {
+            ctrl = ctrl.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(p.done_bar))
+                    .child("已检测到扩展通信"),
+            );
+        }
+        ctrl = ctrl.child(actions);
+
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(ctrl)
+            .child(self.render_pending_card(&p, cx))
+            .child(self.render_sniff_card(&p, running, cx));
+        live_page("浏览器扩展", "本地可选桥接 · 人工确认后写入", body, &p)
+    }
+
+    fn render_pending_card(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let mut card = panel(p).child(
+            div()
+                .text_sm()
+                .font_semibold()
+                .text_color(rgb(p.fg))
+                .child(format!("待确认写入（{}）", self.bridge.pending.len())),
+        );
+        if self.bridge.pending.is_empty() {
+            return card.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(p.muted))
+                    .child("暂无待确认批次；扩展推送任务前须在此核对文件名与来源主机。"),
+            );
+        }
+        for batch in &self.bridge.pending {
+            let bid = batch.id;
+            let tag = if batch.queue { " · 队列" } else { "" };
+            let mut item_box = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(p.border))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_semibold()
+                        .text_color(rgb(p.fg))
+                        .child(format!(
+                            "批次 #{bid} · 下载 {} / 文档 {}{tag}",
+                            batch.downloads.len(),
+                            batch.documents.len()
+                        )),
+                );
+            for line_txt in batch.previews.iter().take(5) {
+                item_box = item_box.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(p.muted))
+                        .child(line_txt.clone()),
+                );
+            }
+            if batch.previews.len() > 5 {
+                item_box = item_box.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(p.muted))
+                        .child(format!("…其余 {} 项", batch.previews.len() - 5)),
+                );
+            }
+            item_box = item_box.child(
+                line()
+                    .child(btn(
+                        format!("ext-ok-{bid}"),
+                        "确认写入",
+                        true,
+                        self.dark,
+                        cx,
+                        move |s, _, cx| {
+                            s.confirm_batch(bid, cx);
+                        },
+                    ))
+                    .child(btn(
+                        format!("ext-no-{bid}"),
+                        "拒绝",
+                        false,
+                        self.dark,
+                        cx,
+                        move |s, _, _| {
+                            s.reject_batch(bid);
+                        },
+                    )),
+            );
+            card = card.child(item_box);
+        }
+        card
+    }
+
+    fn render_sniff_card(&self, p: &Palette, running: bool, cx: &mut Context<Self>) -> Div {
+        let mut card = panel(p).child(
+            div()
+                .text_sm()
+                .font_semibold()
+                .text_color(rgb(p.fg))
+                .child(format!("嗅探列表（{}）", self.bridge.items.len())),
+        );
+        if self.bridge.items.is_empty() {
+            let empty = if running {
+                "暂无嗅探记录，可点击「刷新嗅探」同步最新条目。"
+            } else {
+                "启动桥接并配置令牌后，可在此接收并添加扩展嗅探链接。"
+            };
+            return card.child(div().text_xs().text_color(rgb(p.muted)).child(empty));
+        }
+        for (idx, item) in self.bridge.items.iter().enumerate() {
+            let title = item
+                .filename
+                .as_deref()
+                .or(item.page_title.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("未命名资源");
+            let host = host_of(&item.url);
+            let mut meta = format!("{} · {host}", item.kind);
+            if let Some(bytes) = item.bytes {
+                meta.push_str(&format!(" · {}", format_size(bytes)));
+            }
+            if !item.headers.is_empty() {
+                meta.push_str(&format!(" · 保留 {} 个请求头", item.headers.len()));
+            }
+            let captured = item.clone();
+            let row = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(p.border))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_semibold()
+                        .text_color(rgb(p.fg))
+                        .child(title.to_string()),
+                )
+                .child(div().text_xs().text_color(rgb(p.muted)).child(meta))
+                .child(line().child(btn(
+                    format!("ext-add-{idx}"),
+                    "添加下载",
+                    true,
+                    self.dark,
+                    cx,
+                    move |s, _, cx| s.add_sniff_item(captured.clone(), cx),
+                )));
+            card = card.child(row);
+        }
+        card
+    }
+
+    fn start_bridge(&mut self) {
+        if self.bridge.server.is_some() || self.bridge.starting {
+            return;
+        }
+        self.bridge.epoch = self.bridge.epoch.wrapping_add(1);
+        let epoch = self.bridge.epoch;
+        self.bridge.active_epoch.store(epoch, Ordering::Release);
+        self.bridge.starting = true;
+        self.bridge.token = None;
+        self.bridge.items.clear();
+        self.bridge.pending.clear();
+        self.bridge.last_seen = None;
+
+        let token = Uuid::new_v4().to_string();
+        let active_epoch = self.bridge.active_epoch.clone();
+        let queued = self.job(move |engine, ui| async move {
+            let ui_confirm = ui.clone();
+            let confirm: ConfirmHandler = Arc::new(move |batch: BrowserBatch| {
+                if active_epoch.load(Ordering::Acquire) != epoch {
+                    return Err("扩展桥接已停止".to_string());
+                }
+                let pending = validate_batch(batch)?;
+                ui_confirm.post(move |s, _, _| {
+                    if s.bridge.epoch != epoch || s.bridge.server.is_none() {
+                        return;
+                    }
+                    if s.bridge.pending.len() >= MAX_PENDING {
+                        s.bridge.pending.remove(0);
+                    }
+                    s.bridge.pending.push(pending);
+                    s.notice = "收到新的扩展写入请求，请确认".into();
+                });
+                Ok(())
+            });
+            let res = HttpBridgeServer::start_with_confirmation(
+                engine,
+                DEFAULT_BRIDGE_PORT,
+                Some(token.clone()),
+                Some(confirm),
+            )
+            .await;
+            ui.post(move |s, _, _| {
+                if s.bridge.epoch != epoch {
+                    if let Ok(srv) = res {
+                        srv.stop();
+                    }
+                    return;
+                }
+                s.bridge.starting = false;
+                match res {
+                    Ok(srv) => {
+                        s.bridge.server = Some(srv);
+                        s.bridge.token = Some(token);
+                        s.notice = format!("扩展桥接已启动（127.0.0.1:{DEFAULT_BRIDGE_PORT}）");
+                    }
+                    Err(err) => {
+                        s.bridge.epoch = s.bridge.epoch.wrapping_add(1);
+                        s.bridge
+                            .active_epoch
+                            .store(s.bridge.epoch, Ordering::Release);
+                        s.notice = if err.kind() == std::io::ErrorKind::AddrInUse {
+                            format!("端口 {DEFAULT_BRIDGE_PORT} 已被占用")
+                        } else {
+                            format!("扩展桥接启动失败（端口 {DEFAULT_BRIDGE_PORT}）")
+                        };
+                    }
+                }
+            });
+        });
+        if !queued {
+            self.bridge.starting = false;
+            self.bridge.epoch = self.bridge.epoch.wrapping_add(1);
+            self.bridge
+                .active_epoch
+                .store(self.bridge.epoch, Ordering::Release);
+            self.notice = "后台任务繁忙，无法启动桥接".into();
+        }
+    }
+
+    fn stop_bridge(&mut self) {
+        self.bridge.epoch = self.bridge.epoch.wrapping_add(1);
+        self.bridge
+            .active_epoch
+            .store(self.bridge.epoch, Ordering::Release);
+        self.bridge.starting = false;
+        if let Some(srv) = self.bridge.server.take() {
+            srv.stop();
+        }
+        self.bridge.token = None;
+        self.bridge.items.clear();
+        self.bridge.pending.clear();
+        self.bridge.last_seen = None;
+        self.notice = "扩展桥接已停止".into();
+    }
+
+    fn refresh_bridge(&mut self) {
+        if let Some(srv) = &self.bridge.server {
+            self.bridge.items = srv.state.items();
+            self.bridge.last_seen = srv.state.last_seen_at();
+            self.notice = format!("已刷新嗅探列表（{} 条）", self.bridge.items.len());
+        } else {
+            self.notice = "扩展桥接未启动".into();
+        }
+    }
+
+    fn clear_bridge_items(&mut self) {
+        if let Some(srv) = &self.bridge.server {
+            srv.state.clear();
+        }
+        self.bridge.items.clear();
+        self.notice = "已清空嗅探列表".into();
+    }
+
+    fn add_sniff_item(&mut self, item: BrowserSniffItem, cx: &mut Context<Self>) {
+        let url = match parse_http_url(&item.url) {
+            Ok(u) => u,
+            Err(msg) => {
+                self.notice = msg;
+                return;
+            }
+        };
+        let raw_dir = self.dir.read(cx).value().to_string();
+        let dir = match resolve_local_dir(&raw_dir) {
+            Ok(d) => d,
+            Err(msg) => {
+                self.notice = msg.into();
+                return;
+            }
+        };
+        let mut req = CreateTask::of(url.as_str());
+        req.dir = Some(dir);
+        req.filename = item
+            .filename
+            .as_deref()
+            .and_then(|n| validate_safe_filename(n).ok());
+        if !item.headers.is_empty() {
+            req.headers = Some(item.headers);
+        }
+        let epoch = self.bridge.epoch;
+        if !self.job(move |engine, ui| async move {
+            let ok = engine.create_task(req).await.is_ok();
+            ui.post(move |s, _, _| {
+                if ok {
+                    s.resync();
+                }
+                if s.bridge.epoch == epoch {
+                    s.notice = if ok {
+                        "已添加嗅探下载任务"
+                    } else {
+                        "添加嗅探链接失败"
+                    }
+                    .into();
+                }
+            });
+        }) {
+            self.notice = "后台任务繁忙，请稍后重试".into();
+        }
+    }
+
+    fn confirm_batch(&mut self, id: u64, cx: &mut Context<Self>) {
+        let raw_dir = self.dir.read(cx).value().to_string();
+        let dir = match resolve_local_dir(&raw_dir) {
+            Ok(d) => d,
+            Err(msg) => {
+                self.notice = msg.into();
+                return;
+            }
+        };
+        let Some(pos) = self.bridge.pending.iter().position(|b| b.id == id) else {
+            return;
+        };
+        let mut batch = self.bridge.pending.remove(pos);
+        for task in &mut batch.downloads {
+            task.dir = Some(dir.clone());
+            task.postprocess = None;
+            task.proxy = None;
+        }
+        for doc in &mut batch.documents {
+            doc.dir = Some(dir.clone());
+        }
+        let slot = Arc::new(Mutex::new(Some(batch)));
+        let slot_bg = slot.clone();
+        let epoch = self.bridge.epoch;
+        if !self.job(move |engine, ui| async move {
+            let Some(batch) = slot_bg.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+                return;
+            };
+            let (mut ok, mut fail) = (0usize, 0usize);
+            for task in batch.downloads {
+                if engine.create_task(task).await.is_ok() {
+                    ok += 1;
+                } else {
+                    fail += 1;
+                }
+            }
+            for doc in batch.documents {
+                if engine.create_content_task(doc).await.is_ok() {
+                    ok += 1;
+                } else {
+                    fail += 1;
+                }
+            }
+            ui.post(move |s, _, _| {
+                if ok > 0 {
+                    s.resync();
+                }
+                if s.bridge.epoch == epoch {
+                    s.notice = if fail == 0 {
+                        format!("已确认并写入 {ok} 项任务")
+                    } else {
+                        format!("已写入 {ok} 项，失败 {fail} 项")
+                    };
+                }
+            });
+        }) {
+            if let Some(restored) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                self.bridge
+                    .pending
+                    .insert(pos.min(self.bridge.pending.len()), restored);
+            }
+            self.notice = "后台任务繁忙，请稍后再确认".into();
+        }
+    }
+
+    fn reject_batch(&mut self, id: u64) {
+        if let Some(pos) = self.bridge.pending.iter().position(|b| b.id == id) {
+            self.bridge.pending.remove(pos);
+            self.notice = "已拒绝扩展写入请求".into();
+        }
+    }
+}

@@ -3,6 +3,7 @@ const ERROR_TEXT = {
   unknown_method: "请更新桌面端后再发送下载请求",
   confirmation_unavailable: "请打开支持下载确认的桌面端",
   confirmation_failed: "桌面端无法接收请求，请先处理待确认的下载",
+  unauthorized: "配对令牌无效或未配置，请在扩展设置中填写桌面端令牌",
   app_not_running: "主程序未运行——请先启动桌面端",
   timeout: "主程序响应超时",
   invalid_params: "参数被拒绝",
@@ -162,24 +163,31 @@ let batchBusy = false;
 const selected = new Set(); // 选中资源 url 集合
 
 // 嗅探配置（与 background 共享 storage.local.sniffCfg）
+const BRIDGE_HTTP_PORT = 14371;
 const CFG_DEFAULTS = {
   types: { video: true, hls: true, audio: true, archive: true, binary: true, doc: true, image: false, other: true },
   minSizeMB: 1,
   prefixPageTitle: true,
   videoOverlay: true, // 视频悬浮下载按钮（video-overlays.js）
   videoOverlayHosts: [], // 站点黑名单（预留，暂无编辑 UI）
+  bridgeToken: "",
+  bridgePort: BRIDGE_HTTP_PORT,
 };
 let CFG = JSON.parse(JSON.stringify(CFG_DEFAULTS));
 async function loadCfg() {
   try {
     const { sniffCfg } = await chrome.storage.local.get("sniffCfg");
     if (sniffCfg) {
+      const parsedPort = Number(sniffCfg.bridgePort);
       CFG = {
+        ...sniffCfg,
         types: { ...CFG_DEFAULTS.types, ...(sniffCfg.types || {}) },
         minSizeMB: sniffCfg.minSizeMB ?? 1,
         prefixPageTitle: sniffCfg.prefixPageTitle !== false,
         videoOverlay: sniffCfg.videoOverlay !== false,
         videoOverlayHosts: Array.isArray(sniffCfg.videoOverlayHosts) ? sniffCfg.videoOverlayHosts : [],
+        bridgeToken: typeof sniffCfg.bridgeToken === "string" ? sniffCfg.bridgeToken : "",
+        bridgePort: Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : BRIDGE_HTTP_PORT,
       };
     }
   } catch (_) {}
@@ -1078,6 +1086,57 @@ function init() {
         CFG.prefixPageTitle = ptEl.checked;
         await savePreference(ptEl, () => chrome.storage.local.set({ sniffCfg: CFG }), () => { CFG.prefixPageTitle = previous; ptEl.checked = previous; });
       });
+    }
+
+    // —— GPUI 桌面端本地桥接配对令牌（固定 HTTP 端口 14371，留空沿用旧版无令牌模式）
+    const tokenEl = document.getElementById("set-bridge-token");
+    const tokenSaveEl = document.getElementById("btn-bridge-token-save");
+    const tokenClearEl = document.getElementById("btn-bridge-token-clear");
+    if (tokenEl) {
+      tokenEl.value = CFG.bridgeToken || "";
+      const saveBridgeToken = async (control, rawValue) => {
+        const previousToken = CFG.bridgeToken;
+        const previousPort = CFG.bridgePort;
+        const nextToken = typeof rawValue === "string" ? rawValue.trim() : "";
+        CFG.bridgeToken = nextToken;
+        CFG.bridgePort = Number.isInteger(previousPort) && previousPort >= 1 && previousPort <= 65535 ? previousPort : BRIDGE_HTTP_PORT;
+        tokenEl.value = nextToken;
+        await savePreference(
+          control,
+          () => chrome.storage.local.set({ sniffCfg: CFG }),
+          () => {
+            CFG.bridgeToken = previousToken;
+            CFG.bridgePort = previousPort;
+            tokenEl.value = previousToken;
+          }
+        );
+      };
+      tokenEl.addEventListener("change", async () => {
+        const nextToken = tokenEl.value.trim();
+        if (nextToken === CFG.bridgeToken) {
+          tokenEl.value = nextToken;
+          return;
+        }
+        await saveBridgeToken(tokenEl, nextToken);
+      });
+      tokenEl.addEventListener("keydown", async (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          await saveBridgeToken(tokenEl, tokenEl.value);
+        }
+      });
+      if (tokenSaveEl) {
+        tokenSaveEl.addEventListener("mousedown", (e) => e.preventDefault());
+        tokenSaveEl.addEventListener("click", async () => {
+          await saveBridgeToken(tokenSaveEl, tokenEl.value);
+        });
+      }
+      if (tokenClearEl) {
+        tokenClearEl.addEventListener("mousedown", (e) => e.preventDefault());
+        tokenClearEl.addEventListener("click", async () => {
+          await saveBridgeToken(tokenClearEl, "");
+        });
+      }
     }
 
     // —— 平台适配器开关（storage.local.adaptersCfg）

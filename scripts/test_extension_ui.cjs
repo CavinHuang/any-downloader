@@ -107,9 +107,14 @@ async function shot(page, name, fullPage=false) {
     assert.equal(await page.getByLabel('图片',{exact:true}).isChecked(),true);
     await page.evaluate(()=>window.__storageFail=false);
     await shot(page,'popup-preferences');
+    await page.locator('#set-bridge-token').fill('test-pair-token-123');
+    await page.locator('#btn-bridge-token-save').click();
+    await page.waitForFunction(()=>window.__storage.sniffCfg.bridgeToken==='test-pair-token-123');
+    await page.locator('#btn-bridge-token-clear').click();
+    await page.waitForFunction(()=>window.__storage.sniffCfg.bridgeToken==='');
     await page.locator('#btn-settings-close').focus();
     await page.keyboard.press('Shift+Tab');
-    assert.equal(await page.locator('#set-prefix-title').evaluate(el=>el===document.activeElement),true);
+    assert.equal(await page.locator('#btn-bridge-token-clear').evaluate(el=>el===document.activeElement),true);
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('#btn-settings').evaluate(el=>el===document.activeElement),true);
     await page.locator('#tab-tasks').click();
