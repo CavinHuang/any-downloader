@@ -683,6 +683,24 @@ impl MainView {
     }
 }
 
+fn is_warning_notice(msg: &str) -> bool {
+    const KEYS: [&str; 12] = [
+        "已有另一个",
+        "失败",
+        "错误",
+        "未就绪",
+        "无效",
+        "禁止",
+        "不能为空",
+        "拒绝",
+        "必须",
+        "请勿",
+        "请先",
+        "无法",
+    ];
+    KEYS.iter().any(|k| msg.contains(k))
+}
+
 impl Render for MainView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(mut b) = self.bench.take() {
@@ -775,6 +793,8 @@ impl Render for MainView {
             self.bench = Some(b);
         }
         let compact = _window.viewport_size().height < px(620.0);
+        let tight = _window.viewport_size().height < px(470.0);
+        let nav_hint = _window.viewport_size().height < px(370.0);
         let wide = _window.viewport_size().width >= px(1000.0);
         let content = match self.page {
             3 if self.service.is_some() => self.live_sniff(cx),
@@ -812,8 +832,8 @@ impl Render for MainView {
         let brand = div()
             .id("brand-home")
             .px_3()
-            .pt_3()
-            .pb_2()
+            .when(tight, |el| el.py(px(6.0)))
+            .when(!tight, |el| el.pt_3().pb_2())
             .flex()
             .items_center()
             .gap_2()
@@ -827,8 +847,8 @@ impl Render for MainView {
             }))
             .child(
                 div()
-                    .w(px(28.0))
-                    .h(px(28.0))
+                    .w(px(if tight { 24.0 } else { 28.0 }))
+                    .h(px(if tight { 24.0 } else { 28.0 }))
                     .rounded(px(7.0))
                     .bg(rgb(0x2563eb))
                     .flex()
@@ -867,44 +887,50 @@ impl Render for MainView {
                             .text_color(rgb(0xffffff))
                             .child("Anything"),
                     )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(rgb(0x8ba3c7))
-                            .child("桌面下载工作台"),
-                    ),
+                    .when(!tight, |el| {
+                        el.child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgb(0x8ba3c7))
+                                .child("桌面下载工作台"),
+                        )
+                    }),
             );
 
-        let new_btn = div().px_3().pb_3().flex_shrink_0().child(
-            div()
-                .id("nav-new")
-                .h(px(34.0))
-                .px_3()
-                .rounded(px(7.0))
-                .bg(rgb(if page == 1 { 0x3b82f6 } else { 0x2563eb }))
-                .hover(|s| s.bg(rgb(0x3b82f6)))
-                .flex()
-                .items_center()
-                .justify_between()
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.go(1);
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(0xffffff))
-                        .child("+ 新建下载"),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.0))
-                        .text_color(rgb(0xbfdbfe))
-                        .child("Ctrl+N"),
-                ),
-        );
+        let new_btn = div()
+            .px_3()
+            .pb(px(if tight { 6.0 } else { 12.0 }))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .id("nav-new")
+                    .h(px(if tight { 26.0 } else { 34.0 }))
+                    .px_3()
+                    .rounded(px(7.0))
+                    .bg(rgb(if page == 1 { 0x3b82f6 } else { 0x2563eb }))
+                    .hover(|s| s.bg(rgb(0x3b82f6)))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.go(1);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0xffffff))
+                            .child("+ 新建下载"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(0xbfdbfe))
+                            .child("Ctrl+N"),
+                    ),
+            );
 
         let nav = div()
             .id("side-nav")
@@ -919,8 +945,8 @@ impl Render for MainView {
             .child(
                 div()
                     .px_2()
-                    .py_1()
-                    .text_size(px(11.0))
+                    .py(px(if tight { 2.0 } else { 4.0 }))
+                    .text_size(px(if tight { 10.0 } else { 11.0 }))
                     .text_color(rgb(0x9eb4d4))
                     .flex_shrink_0()
                     .child("任务筛选"),
@@ -929,7 +955,13 @@ impl Render for MainView {
                 let active = page == 0 && filter == idx;
                 div()
                     .id(("nav-filter", idx))
-                    .h(px(if compact { 24.0 } else { 30.0 }))
+                    .h(px(if tight {
+                        20.0
+                    } else if compact {
+                        24.0
+                    } else {
+                        30.0
+                    }))
                     .px_2()
                     .rounded(px(6.0))
                     .bg(rgb(if active { 0x1d385c } else { p.brand }))
@@ -983,9 +1015,9 @@ impl Render for MainView {
             .child(
                 div()
                     .px_2()
-                    .pt_3()
-                    .pb_1()
-                    .text_size(px(11.0))
+                    .pt(px(if tight { 4.0 } else { 12.0 }))
+                    .pb(px(if tight { 2.0 } else { 4.0 }))
+                    .text_size(px(if tight { 10.0 } else { 11.0 }))
                     .text_color(rgb(0x9eb4d4))
                     .flex_shrink_0()
                     .child("工具与设置"),
@@ -994,7 +1026,13 @@ impl Render for MainView {
                 let active = page == pg;
                 div()
                     .id(("nav-tool", pg))
-                    .h(px(if compact { 24.0 } else { 30.0 }))
+                    .h(px(if tight {
+                        20.0
+                    } else if compact {
+                        24.0
+                    } else {
+                        30.0
+                    }))
                     .px_2()
                     .rounded(px(6.0))
                     .bg(rgb(if active { 0x1d385c } else { p.brand }))
@@ -1027,14 +1065,14 @@ impl Render for MainView {
         let theme_bar =
             div()
                 .px_2()
-                .py_2()
+                .py(px(if tight { 5.0 } else { 8.0 }))
                 .border_t_1()
                 .border_color(rgb(0x1b3354))
                 .flex_shrink_0()
                 .child(
                     div()
                         .id("nav-theme")
-                        .h(px(30.0))
+                        .h(px(if tight { 26.0 } else { 30.0 }))
                         .px_2()
                         .rounded(px(6.0))
                         .bg(rgb(0x162b48))
@@ -1075,9 +1113,24 @@ impl Render for MainView {
             .child(brand)
             .child(new_btn)
             .child(nav)
+            .when(nav_hint, |el| {
+                el.child(
+                    div()
+                        .px_3()
+                        .py(px(2.0))
+                        .bg(rgb(0x0b1a30))
+                        .border_t_1()
+                        .border_color(rgb(0x1b3354))
+                        .text_size(px(10.0))
+                        .text_color(rgb(0x8ba3c7))
+                        .flex_shrink_0()
+                        .child("↕ 滚动查看更多导航"),
+                )
+            })
             .child(theme_bar);
 
         let has_notice = !notice.is_empty();
+        let warn_notice = has_notice && is_warning_notice(&notice);
         let status_bar = div()
             .h(px(32.0))
             .px_3()
@@ -1102,7 +1155,13 @@ impl Render for MainView {
                             .h(px(6.0))
                             .rounded_full()
                             .flex_shrink_0()
-                            .bg(rgb(if has_notice { p.active_bar } else { p.done_bar })),
+                            .bg(rgb(if warn_notice {
+                                0xf59e0b
+                            } else if has_notice {
+                                p.active_bar
+                            } else {
+                                p.done_bar
+                            })),
                     )
                     .child(
                         div()

@@ -943,3 +943,16 @@ fn updater_staging_download_verifies_and_cleans_up_on_corruption() {
     });
     server.stop();
 }
+
+#[test]
+fn warning_notice_classification_matches_errors_and_instance_lock() {
+    assert!(crate::is_warning_notice(
+        "已有另一个下载服务实例正在使用该数据目录，请勿重复启动"
+    ));
+    assert!(crate::is_warning_notice("导出失败：权限不足"));
+    assert!(crate::is_warning_notice("代理地址格式无效"));
+    assert!(crate::is_warning_notice("后台服务未就绪"));
+    assert!(!crate::is_warning_notice("设置已保存并生效"));
+    assert!(!crate::is_warning_notice("已提交 1 个下载任务"));
+    assert!(!crate::is_warning_notice(""));
+}

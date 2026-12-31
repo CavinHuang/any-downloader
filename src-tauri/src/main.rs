@@ -47,6 +47,8 @@ fn main() {
         return;
     }
 
+    let isolated = std::env::var_os("ANYTHING_DL_ISOLATED").is_some();
+
     // 日志：GUI 无控制台 → 按天轮转落盘（数据目录/logs）+ stderr 镜像
     let logs_dir = dl_engine::data_dir().join("logs");
     let _ = std::fs::create_dir_all(&logs_dir);
@@ -83,7 +85,14 @@ thread: {:?}
         eprintln!("{msg}");
     }));
 
-    tauri::Builder::default()
+    let mut context = tauri::generate_context!();
+    let isolated_windows = if isolated {
+        std::mem::take(&mut context.config_mut().app.windows)
+    } else {
+        Vec::new()
+    };
+
+    let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -94,15 +103,18 @@ thread: {:?}
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
-        ))
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        ));
+    if !isolated {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.show();
                 let _ = w.unminimize();
                 let _ = w.set_focus();
             }
-        }))
-        .setup(|app| {
+        }));
+    }
+    builder
+        .setup(move |app| {
             let handle = app.handle().clone();
             let engine = tauri::async_runtime::block_on(Engine::open_default())
                 .expect("open engine database");
@@ -154,7 +166,9 @@ thread: {:?}
             }
 
             // 扩展通道：启动即把 NM 指向自带 dl-server（幂等、best-effort）
-            nm::ensure_registered();
+            if !isolated {
+                nm::ensure_registered();
+            }
 
             app.manage(progress::Progress::default());
             app.manage(completed::Completed::default());
@@ -360,9 +374,18 @@ thread: {:?}
                 tray = tray.icon(icon);
             }
             tray.build(app)?;
+            if isolated {
+                let wv_dir = dl_engine::data_dir().join("webview2");
+                std::fs::create_dir_all(&wv_dir)?;
+                for cfg in &isolated_windows {
+                    tauri::WebviewWindowBuilder::from_config(app.handle(), cfg)?
+                        .data_directory(wv_dir.clone())
+                        .build()?;
+                }
+            }
             Ok(())
         })
-        .on_window_event(|window, event| {
+        .on_window_event(move |window, event| {
             // 确认窗的系统关闭按钮与取消一致，不能把待处理请求一起藏到托盘。
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
@@ -370,6 +393,14 @@ thread: {:?}
                     let _ = window.emit("download-dismiss", ());
                 } else if window.label() == completed::WINDOW {
                     completed::dismiss(window.app_handle(), None);
+                } else if isolated {
+                    let app = window.app_handle();
+                    app.state::<power::SleepController>().release();
+                    let n = app.state::<AppState>().engine.request_pause_all();
+                    if n > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(800));
+                    }
+                    app.exit(0);
                 } else {
                     let _ = window.hide();
                 }
@@ -440,7 +471,7 @@ thread: {:?}
             commands::extension_bridge_clear,
             commands::extension_bridge_download,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }
 

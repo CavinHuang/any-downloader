@@ -516,10 +516,22 @@ impl MainView {
             ));
         }
         let is_custom = self.prefs.proxy_mode == "custom";
-        let mut input_wrap = div().w_full().min_w_0().child(Input::new(&self.proxy));
-        if !is_custom {
-            input_wrap = input_wrap.opacity(0.65);
-        }
+        let input_wrap = if is_custom {
+            div().w_full().min_w_0().child(Input::new(&self.proxy))
+        } else {
+            div()
+                .w_full()
+                .min_w_0()
+                .rounded(px(6.0))
+                .bg(rgb(if self.dark { 0x1e2636 } else { 0xeef2f7 }))
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .opacity(0.75)
+                        .child(Input::new(&self.proxy).disabled(true)),
+                )
+        };
         let mut card = panel(p)
             .child(lbl("代理模式", p.muted))
             .child(modes)
@@ -674,7 +686,7 @@ impl MainView {
             .gap_2()
             .child(
                 panel(p)
-                    .child(lbl("同名文件冲突策略", p.muted))
+                    .child(lbl("同名文件冲突策略与文件属性", p.muted))
                     .child(
                         line()
                             .child(btn(
@@ -692,21 +704,20 @@ impl MainView {
                                 self.dark,
                                 cx,
                                 |s, _w, _cx| s.prefs.conflict = "skip",
+                            ))
+                            .child(btn(
+                                "prefs-mtime-toggle",
+                                if self.prefs.preserve_mtime {
+                                    "保留修改时间：开"
+                                } else {
+                                    "保留修改时间：关"
+                                },
+                                self.prefs.preserve_mtime,
+                                self.dark,
+                                cx,
+                                |s, _w, _cx| s.prefs.preserve_mtime = !s.prefs.preserve_mtime,
                             )),
-                    )
-                    .child(lbl("文件属性", p.muted))
-                    .child(line().child(btn(
-                        "prefs-mtime-toggle",
-                        if self.prefs.preserve_mtime {
-                            "保留修改时间：开"
-                        } else {
-                            "保留修改时间：关"
-                        },
-                        self.prefs.preserve_mtime,
-                        self.dark,
-                        cx,
-                        |s, _w, _cx| s.prefs.preserve_mtime = !s.prefs.preserve_mtime,
-                    ))),
+                    ),
             )
             .child(
                 panel(p)

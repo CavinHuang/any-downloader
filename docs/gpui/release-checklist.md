@@ -181,6 +181,6 @@ $env:ANYTHING_GPUI_ROOT = "$env:LOCALAPPDATA\Anything-GPUI-Preview"
 
 1. **跨平台原生验收**：macOS arm64 与 Linux x64（X11/Wayland）的实机构建、窗口、托盘、对话框与中文 IME 验收尚未执行（已准备 `.github/workflows/gpui-ci.yml` 待远端 Runner 运行）。
 2. **多 DPI / 输入法 / 真实交互全覆盖**：本机仅验证 125% DPI（含 `860×540`、`1080×720`、`1440×900`、`1350×900`）；100%/150%/200% 缩放、跨屏移动与微软拼音 IME 候选窗需人工复核。
-3. **同口径性能决策（C02）**：需在隔离环境中与 Tauri `dl-app.exe`（须先为其补齐禁用 `nm::ensure_registered()` 的隔离参数）完成 60 s 长跑与 ETW GPU 呈现延迟对比。
+3. **同口径性能决策（C02，已完成隔离对比）**：已通过 `ANYTHING_DL_ISOLATED=1` 完成 Windows 11 / 125% DPI 下 Tauri `dl-app.exe` 与 GPUI 真实 0 / 100 / 10,000 SQLite 同口径整棵进程树对比及 GPUI `10,000/32` 60 s × 3 轮长跑（详见 [性能基准报告](perf-benchmark.md)）。可选补测项仅余硬件级 ETW/PresentMon GPU 呈现时间戳、Input-to-Photon 延迟及跨平台实机性能。
 4. **签名与安装器渠道（D08）**：正式安装包（NSIS/DMG/AppImage）、代码签名/公证以及生产 minisign 私钥发布链路需在切换正式渠道前单独配置。
 5. **精简/延期项决策**：产品需确认独立进度窗/完成浮窗、关机/休眠电源动作、拖拽排序、远程访问与站点镜像面板是否纳入 v0.9.0 首发或顺延至 v0.9.x。

@@ -6,11 +6,11 @@
 |---|---|---|---|
 |D00|[清单](inventory.md) 134d6c6|C00 清单覆盖通过|不适用，只有清单|
 |D01|Windows 候选已构建|编译与启动通过|U01 初检通过，跨 DPI、输入法待测|
-|D02|虚拟列表、筛选与隐藏窗口降频已交付|C02 原生 10k/32 基准 p95=18.49 ms、最小化零增长；同口径 Tauri 对比待补|U02 滚动和搜索初检通过|
+|D02|虚拟列表、筛选、隐藏窗口降频与 60 s 长跑已交付|C02 隔离同口径 Tauri vs GPUI 对比完成（10k 内存 -85.5%、滚动 CPU -88.9%）；GPUI 60 s × 3 轮 p95=18.45 ms、零终态丢失|U02 滚动和搜索初检通过；860×540 左侧栏完整可见已复核|
 |D03|Windows 独立预览接入 dl-engine|本地 HTTP 闭环通过，积压与异常退出待补测|U03 七张截图初检通过|
 |D04–05|全功能接入已交付（高级操作/嗅探/HLS/确认流）|C04–05 本地集成 28 项通过，异常强杀与媒体合并全集待补测|U04–05 静态复核无硬性阻断，动态/IME/多 DPI 待补|
 |D06–07|设置持久化/诊断/扩展 HTTP 桥接与桌面集成已交付|本地协议/隔离/注册表未污染已核，跨平台与无闪窗待补|U06 静态复核无硬性阻断，U07 托盘与重连待实测|
-|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（图标/VersionInfo/minisign 验签层/CLI 迁移回退/CI/打包/[检查表](release-checklist.md)）|C08–09 Windows 本地全检通过（37 项）；跨平台 CI 与正式签名待执行|U08–09 动态 QA 与末轮独立复核无阻断项（附轻微建议）；跨 DPI/IME/macOS/Linux 待测|
+|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（含 4 项 UI 修复、隔离 Tauri 对比与 [检查表](release-checklist.md)）|C08–09 Windows 本地全检通过（`native-ui` 38 / 工作区 201）；跨平台 CI 与正式签名待执行|U08–09 4 项细节修复复核全部通过（深色副标题对比度轻微建议）；跨 DPI/IME/macOS/Linux 待测|
 
 ## C00 · Codex 独立复核
 
@@ -117,3 +117,27 @@ Antigravity 两条开发线并行交付，Codex 复审后集成。Windows 标题
 - **注记与仍待满足的正式切换门槛**：
   - 既有 [性能基准报告](perf-benchmark.md) 采样于 `source_label` 及 D08 资源/更新模块合入前的构建（SHA256 `3435EB699E64CDA1C5C04E1160B995867B7C12B77A9B4FFF69F66E5B058F12F0`），未启动 `dl-app.exe`（规避 `nm::ensure_registered()` 改动 HKCU 注册表）。
   - 正式切换仍受 [发布候选检查表](release-checklist.md#5-正式切换前仍须满足的门槛阻塞项诚实清单) 约束：macOS/Linux 原生实机验证、100%/150%/200% DPI 与微软拼音 IME 动态验收、隔离版 Tauri 60 s 与 ETW 性能对比、正式安装包/代码签名/生产 minisign 私钥发布链路及延期项产品决策。
+
+## 2026-12-31 · 4 项轻微 UI 细节修复与隔离版 Tauri vs GPUI C02 同口径对比
+
+在 `feature/gpui-0.9` 上完成末轮 UI 细节打磨，并为 `src-tauri` 补齐零污染隔离启动开关（`ANYTHING_DL_ISOLATED=1`），首次完成真实 SQLite 整棵进程树 **Tauri `dl-app.exe` vs GPUI `anything-native-preview.exe`** 同口径对比及 GPUI **60 s × 3 轮** 帧率长跑。未推送，未改动 `main` / 正式版 `v0.8.3`。
+
+- **4 项轻微 UI 修复**：
+  - `native-ui/src/prefs.rs`：代理非自定义态改用真正 `.disabled(true)` 并叠加浅灰/深灰底板（浅色 `0xeef2f7` / 深色 `0x1e2636`）提升禁用态辨识度；设置“高级”页合并冲突策略与文件属性为单行，消除底边贴近状态栏问题。
+  - `native-ui/src/shell.rs`：新增 `tight` 档位（视口高 `< 470 px`）并在 `< 370 px` 显示滚动提示条 `↕ 滚动查看更多导航`，使 `860×540` 125% DPI 下左侧栏全部 7 个筛选与 4 个工具项完整可见；新增 `is_warning_notice()`，将重复实例/错误/拒绝等提示圆点改为琥珀色 `#f59e0b`。
+  - `native-ui/src/engine_tests.rs`：新增 `warning_notice_classification_matches_errors_and_instance_lock` 单测。
+- **Tauri 隔离开关**：`src-tauri/src/main.rs` 新增可选 `ANYTHING_DL_ISOLATED=1`（默认关闭，行为零变化）：跳过 `nm::ensure_registered()` 与 `single_instance` 插件，将全部窗口 WebView2 `data_directory` 重定向至 `<ANYTHING_DL_DATA_DIR>\webview2`，并在主窗 `CloseRequested` 时释放防休眠、请求暂停后调用 `app.exit(0)`。
+- **验证与构建产物**：
+  - `native-ui`：`cargo +1.100.1 fmt --check`、`rustfmt +1.100.1 --edition 2024 --check src/shell.rs`、`clippy --release --locked --all-targets -- -D warnings` 全部零警告通过；测试 **38 passed, 0 failed**。
+  - 工作区：`cargo fmt --all -- --check`、`clippy --workspace --locked --all-targets -- -D warnings` 全部零警告通过；测试 **201 passed, 0 failed, 3 ignored**；`dl-app.exe` Release 构建成功（`30,913,024` bytes，SHA256 `3C2BBF4047A9C9EA464C254B26C3C5D715202DCA1136461C8BBC69897B219C64`）。
+  - 独立只读 UI 复核（未读取源码）审阅 `06`、`08`、`12`、`14`、`15`：**4 项修复目标全部通过**（`06`/`08`/`14`/`15` 均为 `通过`）；`12-dark-settings.png` 布局完整无影响，额外记录一条深色模式页头副标题对比度偏低的轻微建议及长路径输入框贴边观测。
+- **C02 同口径对比与 60 s 长跑（完整报告见 [perf-benchmark.md](perf-benchmark.md)）**：
+  - 10,000 条真实 SQLite（3 轮中位，125% DPI，`1080×720`）：GPUI **1** 进程 vs Tauri **10** 进程（含 9 个 `msedgewebview2.exe`）；前台工作集 **96.57 MB** vs **666.72 MB（-85.5%）**；私有提交 **107.82 MB** vs **383.50 MB（-71.9%）**；20 Hz 持续滚动峰值工作集 **98.57 MB** vs **735.36 MB（-86.6%）**；滚动期单核 CPU **4.21%** vs **37.84%（-88.9%）**；最小化静置单核 CPU **1.44%**（60 s 轮 `1.20%`）vs **3.71%**（60 s 轮 `3.87%`）。
+  - GPUI `10,000 / 32` **60 s × 3 轮**（中位）：首帧 **354.36 ms**，帧间隔 **p50 16.65 / p95 18.45 / p99 19.22 ms**，工作集 **83.75 MB**（峰值 `88.31 MB`），期间私有内存变化 **-1.74 MB**，终态丢失 **0**。
+  - 全程核验 `HKCU\...\NativeMessagingHosts\anything_dl`（Chrome/Edge）、`HKCU\...\Run\AnythingGPUIpreview`（不存在）及 `%LOCALAPPDATA%\com.anythingdownloader.app\EBWebView`（341 文件 / `81,444,919` 字节）**零变动**，退出后无残留进程且 SQLite `PRAGMA integrity_check == ok`。
+- **更新后产物与校验和**：
+  - `E:\cargo-target\release\anything-native-preview.exe`：SHA256 `81780F22DE436D083B71F67CBF79B596F3DD904E6FF030845D2F899084313609`
+  - `.smoke/dist/Anything-GPUI-v0.9.0-preview.1-windows-x64.zip`（`14,943,993` bytes）：SHA256 `078AEFB4E27B1CD0FFC259A8F56CD829F7EC3424FF8094EB4B1FE7E4D4B44FA6`
+  - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
+  - `.smoke/Anything-GPUI-full-windows-x64.zip`（`14,767,037` bytes）：SHA256 `9F9933520339F696272D9F5500B298A44F1B4401C1B62F01D9232C4222BEAA11`
+  - `.smoke/Anything-GPUI-full-screenshots.zip`（15 张 PNG，`980,363` bytes）：SHA256 `F1E1286EBACFFE7ECFF936BBCBF2A5994C2B3E315A8A3E6BFB15C248EBBA6128`
