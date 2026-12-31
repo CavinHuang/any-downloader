@@ -943,15 +943,6 @@ impl MainView {
             .overflow_y_scroll()
             .gap_3()
             .p_3();
-        if !self.notice.is_empty() {
-            body = body.child(notice_bar(
-                "ext-notice-close",
-                &self.notice,
-                self.dark,
-                &p,
-                cx,
-            ));
-        }
 
         let bridge_state = if self.flags[8] {
             format!(
