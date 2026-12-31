@@ -18,10 +18,32 @@ mod engine_tests;
 mod service;
 use service::{Action, Record, Service};
 
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::base::animation::{EffectTransition, ease_out_cubic};
 use gpui_kit::component::{
-    Sizable, Theme, ThemeMode,
+    ColorName, Disableable, Icon, Root, Sizable, Theme, ThemeMode, TitleBar, WindowExt,
+    alert::Alert,
+    button::{Button, ButtonVariants},
+    checkbox::Checkbox,
+    empty::{
+        Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant,
+        EmptyTitle,
+    },
     input::{Input, InputEvent, InputState},
+    kbd::Kbd,
+    menu::{ContextMenuExt, PopupMenuItem},
+    notification::Notification,
+    progress::Progress,
     scroll::ScrollableElement,
+    separator::Separator,
+    sidebar::{
+        Sidebar, SidebarCollapsible, SidebarFooter, SidebarGroup, SidebarMenu, SidebarMenuItem,
+        SidebarToggleButton,
+    },
+    status_bar::StatusBar,
+    switch::Switch,
+    tab::{Tab, TabBar},
+    tag::Tag,
 };
 use gpui_kit::{base::StyledExt, prelude::*, *};
 use std::collections::hash_map::RandomState;
@@ -34,6 +56,18 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_COUNT: usize = 10_000;
+
+#[cfg(target_os = "windows")]
+const UI_FONT: &str = "Microsoft YaHei UI";
+#[cfg(not(target_os = "windows"))]
+const UI_FONT: &str = ".SystemUIFont";
+
+#[cfg(target_os = "windows")]
+const MONO_FONT: &str = "Consolas";
+#[cfg(target_os = "macos")]
+const MONO_FONT: &str = "Menlo";
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const MONO_FONT: &str = "DejaVu Sans Mono";
 
 fn brand_logo() -> Arc<gpui_kit::Image> {
     static LOGO: std::sync::OnceLock<Arc<gpui_kit::Image>> = std::sync::OnceLock::new();
@@ -339,7 +373,7 @@ fn main() {
     let app_cfg = cfg.clone();
     let run_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         gpui_kit::application()
-            .with_assets(gpui_kit::assets::Assets)
+            .with_assets(gpui_kit::assets::AllAssets)
             .run(move |cx| {
                 gpui_kit::init(cx);
                 let main_win_id: Arc<Mutex<Option<WindowId>>> = Arc::new(Mutex::new(None));
@@ -366,23 +400,21 @@ fn main() {
                 let main_win_id_open = Arc::clone(&main_win_id);
                 let log_in_win = log_in_app.clone();
                 let win_cfg = app_cfg.clone();
-                let open_task =
-                    gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                        opened_in_win.store(true, Ordering::SeqCst);
-                        if let Ok(mut slot) = main_win_id_open.lock() {
-                            *slot = Some(window.window_handle().window_id());
-                        }
-                        append_log(&log_in_win, "window_opened");
-                        window.set_window_title("Anything Downloader · 预览");
-                        let mode = if win_cfg.dark {
-                            ThemeMode::Dark
-                        } else {
-                            ThemeMode::Light
-                        };
-                        Theme::change(mode, Some(window), cx);
-                        sync_titlebar_theme(window, win_cfg.dark);
-                        cx.new(|cx| MainView::new(win_cfg.clone(), window, cx))
-                    });
+                let main_opts = WindowOptions {
+                    window_min_size: Some(size(px(860.0), px(540.0))),
+                    ..TitleBar::window_options()
+                };
+                let open_task = gpui_kit::open_window(main_opts, cx, move |window, cx| {
+                    opened_in_win.store(true, Ordering::SeqCst);
+                    if let Ok(mut slot) = main_win_id_open.lock() {
+                        *slot = Some(window.window_handle().window_id());
+                    }
+                    append_log(&log_in_win, "window_opened");
+                    window.set_window_title("Anything Downloader · 预览");
+                    apply_app_theme(win_cfg.dark, Some(window), cx);
+                    let view = cx.new(|cx| MainView::new(win_cfg.clone(), window, cx));
+                    cx.new(|cx| Root::new(view, window, cx))
+                });
                 let opened_in_task = Arc::clone(&opened_in_app);
                 let open_error_in_task = Arc::clone(&open_error_in_app);
                 let log_in_task = log_in_app.clone();

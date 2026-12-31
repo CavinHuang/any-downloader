@@ -70,66 +70,75 @@ impl MainView {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(Input::new(&c.url_input).small()),
+                        .child(field_input(&c.url_input, self.dark)),
                 ),
             )
             .child(
                 line()
-                    .child(btn(
-                        "cap-btn-sniff",
-                        if c.sniff_busy {
-                            "嗅探中..."
-                        } else {
-                            "嗅探网页"
-                        },
-                        true,
-                        self.dark,
-                        cx,
-                        |s, _w, cx| s.start_sniff(cx),
-                    ))
-                    .child(btn(
-                        "cap-btn-inspect",
-                        if c.inspect_busy {
-                            "探测中..."
-                        } else {
-                            "yt-dlp 探测"
-                        },
-                        false,
-                        self.dark,
-                        cx,
-                        |s, _w, cx| s.start_inspect(None, cx),
-                    ))
-                    .child(btn(
-                        "cap-btn-direct",
-                        "直下 m3u8/mpd",
-                        false,
-                        self.dark,
-                        cx,
-                        |s, _w, cx| match s.capture_input_url(cx) {
-                            Ok(url) => s.enqueue_capture(url, None, None, cx),
-                            Err(msg) => {
-                                s.capture.status_err = Some(msg.clone());
-                                s.notice = msg;
-                            }
-                        },
-                    ))
-                    .child(btn(
-                        "cap-btn-clear",
-                        "清空结果",
-                        false,
-                        self.dark,
-                        cx,
-                        |s, _w, _cx| s.clear_capture(),
-                    )),
+                    .child(
+                        btn(
+                            "cap-btn-sniff",
+                            if c.sniff_busy {
+                                "嗅探中..."
+                            } else {
+                                "嗅探网页"
+                            },
+                            true,
+                            self.dark,
+                            cx,
+                            |s, _w, cx| s.start_sniff(cx),
+                        )
+                        .icon(LucideIcon::Radar)
+                        .loading(c.sniff_busy),
+                    )
+                    .child(
+                        btn(
+                            "cap-btn-inspect",
+                            if c.inspect_busy {
+                                "探测中..."
+                            } else {
+                                "yt-dlp 探测"
+                            },
+                            false,
+                            self.dark,
+                            cx,
+                            |s, _w, cx| s.start_inspect(None, cx),
+                        )
+                        .icon(LucideIcon::Search)
+                        .loading(c.inspect_busy),
+                    )
+                    .child(
+                        btn(
+                            "cap-btn-direct",
+                            "直下 m3u8/mpd",
+                            false,
+                            self.dark,
+                            cx,
+                            |s, _w, cx| match s.capture_input_url(cx) {
+                                Ok(url) => s.enqueue_capture(url, None, None, cx),
+                                Err(msg) => {
+                                    s.capture.status_err = Some(msg.clone());
+                                    s.notice = msg;
+                                }
+                            },
+                        )
+                        .icon(LucideIcon::Download),
+                    )
+                    .child(
+                        btn(
+                            "cap-btn-clear",
+                            "清空结果",
+                            false,
+                            self.dark,
+                            cx,
+                            |s, _w, _cx| s.clear_capture(),
+                        )
+                        .icon(LucideIcon::Trash),
+                    ),
             );
 
         if let Some(err) = &c.status_err {
-            input_box = input_box.child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(p.active_bar))
-                    .child(err.clone()),
-            );
+            input_box = input_box.child(Alert::warning("cap-err", SharedString::from(err.clone())));
         }
 
         let mut body = div().flex().flex_col().gap_3().child(input_box);
@@ -247,14 +256,15 @@ impl MainView {
                             .gap_1()
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(p.fg))
                                     .truncate()
                                     .child(title),
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(11.5))
                                     .text_color(rgb(p.muted))
                                     .truncate()
                                     .child(meta),
@@ -399,14 +409,15 @@ impl MainView {
                             .gap_1()
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(p.fg))
                                     .truncate()
                                     .child(label),
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(11.5))
                                     .text_color(rgb(p.muted))
                                     .truncate()
                                     .child(details.join(" · ")),
@@ -482,57 +493,62 @@ impl MainView {
             let idx = start + offset;
             let dl_url = entry.url.clone();
             let ins_url = entry.url.clone();
-            box_div =
-                box_div.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .p_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(rgb(p.fg))
-                                        .truncate()
-                                        .child(format!("#{}. {}", idx + 1, entry.title)),
-                                )
-                                .child(div().text_xs().text_color(rgb(p.muted)).truncate().child(
-                                    format!("时长：{}", format_duration(entry.duration_sec)),
-                                )),
-                        )
-                        .child(
-                            line()
-                                .child(btn(
-                                    format!("cap-pl-ins-{idx}"),
-                                    "选格式",
-                                    false,
-                                    self.dark,
-                                    cx,
-                                    move |s, _w, cx| s.start_inspect(Some(ins_url.clone()), cx),
-                                ))
-                                .child(btn(
-                                    format!("cap-pl-dl-{idx}"),
-                                    "下载",
-                                    true,
-                                    self.dark,
-                                    cx,
-                                    move |s, _w, cx| {
-                                        s.enqueue_capture(dl_url.clone(), None, None, cx)
-                                    },
-                                )),
-                        ),
-                );
+            box_div = box_div.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(p.fg))
+                                    .truncate()
+                                    .child(format!("#{}. {}", idx + 1, entry.title)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(p.muted))
+                                    .truncate()
+                                    .child(format!(
+                                        "时长：{}",
+                                        format_duration(entry.duration_sec)
+                                    )),
+                            ),
+                    )
+                    .child(
+                        line()
+                            .child(btn(
+                                format!("cap-pl-ins-{idx}"),
+                                "选格式",
+                                false,
+                                self.dark,
+                                cx,
+                                move |s, _w, cx| s.start_inspect(Some(ins_url.clone()), cx),
+                            ))
+                            .child(btn(
+                                format!("cap-pl-dl-{idx}"),
+                                "下载",
+                                true,
+                                self.dark,
+                                cx,
+                                move |s, _w, cx| s.enqueue_capture(dl_url.clone(), None, None, cx),
+                            )),
+                    ),
+            );
         }
         box_div.child(self.render_pager(false, cur, pages, entries.len(), p, cx))
     }

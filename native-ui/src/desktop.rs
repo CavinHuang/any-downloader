@@ -106,57 +106,54 @@ impl MainView {
 
         if platform::SUPPORTED {
             let mut tray_row = line()
-                .child(btn(
-                    "desktop-tray-toggle",
-                    if tray_on {
-                        "系统托盘：已开启"
-                    } else {
-                        "系统托盘：未开启"
-                    },
-                    tray_on,
-                    self.dark,
-                    cx,
-                    |s, _w, _cx| s.toggle_tray(),
-                ))
-                .child(btn(
-                    "desktop-close-tray",
-                    if close_hide {
-                        "关闭时隐藏到托盘：已开启"
-                    } else {
-                        "关闭时隐藏到托盘：未开启"
-                    },
-                    close_hide,
-                    self.dark,
-                    cx,
-                    |s, _w, _cx| s.toggle_close_to_tray(),
-                ));
+                .gap_4()
+                .child(
+                    Switch::new("desktop-tray-switch")
+                        .label("系统托盘")
+                        .checked(tray_on)
+                        .on_change(cx.listener(|s, _, _, cx| {
+                            s.toggle_tray();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Switch::new("desktop-close-tray-switch")
+                        .label("关闭时隐藏到托盘")
+                        .checked(close_hide)
+                        .on_change(cx.listener(|s, _, _, cx| {
+                            s.toggle_close_to_tray();
+                            cx.notify();
+                        })),
+                );
             if tray_on {
-                tray_row = tray_row.child(btn(
-                    "desktop-hide-now",
-                    "立即隐藏到托盘",
-                    false,
-                    self.dark,
-                    cx,
-                    |s, w, _cx| s.hide_to_tray(w),
-                ));
+                tray_row = tray_row.child(
+                    btn(
+                        "desktop-hide-now",
+                        "立即隐藏到托盘",
+                        false,
+                        self.dark,
+                        cx,
+                        |s, w, _cx| s.hide_to_tray(w),
+                    )
+                    .small(),
+                );
             }
             card = card.child(tray_row).child(
                 line()
-                    .child(btn(
-                        "desktop-autostart",
-                        if d.autostart {
-                            "开机自启：已开启"
-                        } else {
-                            "开机自启：未开启"
-                        },
-                        d.autostart,
-                        self.dark,
-                        cx,
-                        |s, _w, _cx| s.toggle_autostart(),
-                    ))
+                    .gap_4()
+                    .child(
+                        Switch::new("desktop-autostart-switch")
+                            .label("开机自启")
+                            .checked(d.autostart)
+                            .on_change(cx.listener(|s, _, _, cx| {
+                                s.toggle_autostart();
+                                cx.notify();
+                            })),
+                    )
                     .child(
                         div()
-                            .text_xs()
+                            .font_family(MONO_FONT)
+                            .text_size(px(11.5))
                             .text_color(rgb(p.muted))
                             .child("HKCU\\...\\Run (AnythingGPUIpreview)"),
                     ),
@@ -172,50 +169,47 @@ impl MainView {
 
         card = card.child(
             line()
-                .child(btn(
-                    "desktop-clip-watch",
-                    if d.clip_watch {
-                        "剪贴板链接建议：已开启"
-                    } else {
-                        "剪贴板链接建议：未开启"
-                    },
-                    d.clip_watch,
-                    self.dark,
-                    cx,
-                    |s, _w, cx| s.toggle_clip_watch(cx),
-                ))
-                .child(btn(
-                    "desktop-clip-scan",
-                    "检测剪贴板",
-                    false,
-                    self.dark,
-                    cx,
-                    |s, _w, cx| s.poll_clipboard(cx, true),
-                ))
-                .child(btn(
-                    "desktop-popup-progress",
-                    if self.popups.auto_progress {
-                        "独立进度弹窗：已开启"
-                    } else {
-                        "独立进度弹窗：未开启"
-                    },
-                    self.popups.auto_progress,
-                    self.dark,
-                    cx,
-                    |s, _w, _cx| {
-                        s.popups.auto_progress = !s.popups.auto_progress;
-                        let on = s.popups.auto_progress;
-                        s.save_setting_kv(
-                            "gpui_popup_progress",
-                            if on { "on" } else { "off" }.to_string(),
-                        );
-                        s.desktop.status_msg = if on {
-                            "已开启独立进度弹窗（已自动保存）".into()
-                        } else {
-                            "已关闭自动弹出独立进度窗（已自动保存）".into()
-                        };
-                    },
-                )),
+                .gap_4()
+                .child(
+                    Switch::new("desktop-clip-watch-switch")
+                        .label("剪贴板链接建议")
+                        .checked(d.clip_watch)
+                        .on_change(cx.listener(|s, _, _, cx| {
+                            s.toggle_clip_watch(cx);
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Switch::new("desktop-popup-progress-switch")
+                        .label("独立进度弹窗")
+                        .checked(self.popups.auto_progress)
+                        .on_change(cx.listener(|s, checked: &bool, _, cx| {
+                            s.popups.auto_progress = *checked;
+                            let on = *checked;
+                            s.save_setting_kv(
+                                "gpui_popup_progress",
+                                if on { "on" } else { "off" }.to_string(),
+                            );
+                            s.desktop.status_msg = if on {
+                                "已开启独立进度弹窗（已自动保存）".into()
+                            } else {
+                                "已关闭自动弹出独立进度窗（已自动保存）".into()
+                            };
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    btn(
+                        "desktop-clip-scan",
+                        "检测剪贴板",
+                        false,
+                        self.dark,
+                        cx,
+                        |s, _w, cx| s.poll_clipboard(cx, true),
+                    )
+                    .icon(LucideIcon::Search)
+                    .small(),
+                ),
         );
 
         if let Some(url) = &d.clip_suggestion {

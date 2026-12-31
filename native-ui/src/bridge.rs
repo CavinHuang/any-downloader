@@ -275,108 +275,156 @@ impl MainView {
 
         let mut actions = line();
         if running || self.bridge.starting {
-            actions = actions.child(btn(
-                "ext-stop",
-                "停止桥接",
-                false,
-                self.dark,
-                cx,
-                |s, _, _| {
-                    s.stop_bridge();
-                },
-            ));
-        } else {
-            actions = actions.child(btn(
-                "ext-start",
-                "启动桥接",
-                true,
-                self.dark,
-                cx,
-                |s, _, _| {
-                    s.start_bridge();
-                },
-            ));
-        }
-        if let Some(tok) = self.bridge.token.clone() {
-            actions = actions
-                .child(btn(
-                    "ext-copy",
-                    "复制令牌",
-                    true,
-                    self.dark,
-                    cx,
-                    move |s, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(tok.clone()));
-                        s.notice = "已复制扩展令牌".into();
-                    },
-                ))
-                .child(btn(
-                    "ext-reset-tok",
-                    "重置令牌",
-                    false,
-                    self.dark,
-                    cx,
-                    |s, _, _| s.reset_bridge_token(),
-                ));
-        }
-        actions = actions.child(btn(
-            "ext-auto-toggle",
-            if self.bridge.auto_start {
-                "启动时自动开启：已开启"
-            } else {
-                "启动时自动开启：未开启"
-            },
-            self.bridge.auto_start,
-            self.dark,
-            cx,
-            |s, _, _| s.toggle_bridge_auto(),
-        ));
-        if running {
-            actions = actions.child(btn(
-                "ext-refresh",
-                "刷新嗅探",
-                false,
-                self.dark,
-                cx,
-                |s, _, _| {
-                    s.refresh_bridge();
-                },
-            ));
-            if !self.bridge.items.is_empty() {
-                actions = actions.child(btn(
-                    "ext-clear",
-                    "清空嗅探",
+            actions = actions.child(
+                btn(
+                    "ext-stop",
+                    "停止桥接",
                     false,
                     self.dark,
                     cx,
                     |s, _, _| {
-                        s.clear_bridge_items();
+                        s.stop_bridge();
                     },
-                ));
+                )
+                .icon(LucideIcon::X),
+            );
+        } else {
+            actions = actions.child(
+                btn(
+                    "ext-start",
+                    "启动桥接",
+                    true,
+                    self.dark,
+                    cx,
+                    |s, _, _| {
+                        s.start_bridge();
+                    },
+                )
+                .icon(LucideIcon::Plug)
+                .loading(self.bridge.starting),
+            );
+        }
+        if let Some(tok) = self.bridge.token.clone() {
+            actions = actions
+                .child(
+                    btn(
+                        "ext-copy",
+                        "复制令牌",
+                        true,
+                        self.dark,
+                        cx,
+                        move |s, w, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(tok.clone()));
+                            s.notice = "已复制扩展令牌".into();
+                            toast("已复制扩展配对令牌", false, w, cx);
+                        },
+                    )
+                    .icon(LucideIcon::Copy),
+                )
+                .child(
+                    btn(
+                        "ext-reset-tok",
+                        "重置令牌",
+                        false,
+                        self.dark,
+                        cx,
+                        |s, _, _| s.reset_bridge_token(),
+                    )
+                    .icon(LucideIcon::RotateCcw),
+                );
+        }
+        if running {
+            actions = actions.child(
+                btn(
+                    "ext-refresh",
+                    "刷新嗅探",
+                    false,
+                    self.dark,
+                    cx,
+                    |s, _, _| {
+                        s.refresh_bridge();
+                    },
+                )
+                .icon(LucideIcon::RefreshCw),
+            );
+            if !self.bridge.items.is_empty() {
+                actions = actions.child(
+                    btn(
+                        "ext-clear",
+                        "清空嗅探",
+                        false,
+                        self.dark,
+                        cx,
+                        |s, _, _| {
+                            s.clear_bridge_items();
+                        },
+                    )
+                    .icon(LucideIcon::Trash),
+                );
             }
         }
+        actions = actions.child(
+            Switch::new("ext-auto-switch")
+                .label("启动时自动开启")
+                .checked(self.bridge.auto_start)
+                .on_change(cx.listener(|s, _, _, cx| {
+                    s.toggle_bridge_auto();
+                    cx.notify();
+                })),
+        );
 
+        let status_tag = if running {
+            Tag::color(ColorName::Green).small().child(status)
+        } else if self.bridge.starting {
+            Tag::color(ColorName::Amber).small().child(status)
+        } else {
+            Tag::secondary().small().child(status)
+        };
         let mut ctrl = panel(&p)
             .child(
-                div()
-                    .text_sm()
-                    .font_semibold()
-                    .text_color(rgb(p.fg))
-                    .child("本地扩展 HTTP 桥接"),
+                line()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_semibold()
+                            .text_color(rgb(p.fg))
+                            .child("本地扩展 HTTP 桥接"),
+                    )
+                    .child(status_tag),
             )
-            .child(div().text_xs().text_color(rgb(p.muted)).child(format!(
-                "状态：{status} · 仅监听 127.0.0.1:{DEFAULT_BRIDGE_PORT} · 令牌：{token_desc}"
-            )))
-            .child(div().text_xs().text_color(rgb(p.muted)).child(format!(
-                "保存目录：{dir_label}（强制本地路径，禁用代理与后处理）"
-            )));
-        if self.bridge.last_seen.is_some() {
-            ctrl = ctrl.child(
+            .child(
+                line()
+                    .gap(px(6.0))
+                    .text_size(px(12.0))
+                    .text_color(rgb(p.muted))
+                    .child("仅监听")
+                    .child(
+                        div()
+                            .font_family(MONO_FONT)
+                            .text_size(px(12.0))
+                            .text_color(rgb(p.secondary))
+                            .child(format!("127.0.0.1:{DEFAULT_BRIDGE_PORT}")),
+                    )
+                    .child("· 令牌：")
+                    .child(
+                        div()
+                            .font_family(MONO_FONT)
+                            .text_size(px(12.0))
+                            .text_color(rgb(p.secondary))
+                            .child(token_desc),
+                    ),
+            )
+            .child(
                 div()
-                    .text_xs()
-                    .text_color(rgb(p.done_bar))
-                    .child("已检测到扩展通信"),
+                    .text_size(px(12.0))
+                    .text_color(rgb(p.muted))
+                    .child(format!(
+                        "保存目录：{dir_label}（强制本地路径，禁用代理与后处理）"
+                    )),
             );
+        if self.bridge.last_seen.is_some() {
+            ctrl = ctrl.child(Alert::info("ext-seen", "已检测到扩展通信"));
         }
         ctrl = ctrl.child(actions);
 
@@ -393,7 +441,7 @@ impl MainView {
     fn render_pending_card(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let mut card = panel(p).child(
             div()
-                .text_sm()
+                .text_size(px(14.0))
                 .font_semibold()
                 .text_color(rgb(p.fg))
                 .child(format!("待确认写入（{}）", self.bridge.pending.len())),

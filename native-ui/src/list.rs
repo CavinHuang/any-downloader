@@ -14,24 +14,36 @@ fn file_tag(name: &str) -> &'static str {
     }
 }
 
-fn status_colors(status: usize, p: &Palette) -> (u32, (u32, u32)) {
+fn status_tag(status: usize) -> Tag {
+    let label = STATUS.get(status).copied().unwrap_or("未知");
     match status {
-        1 => (p.active_bar, p.active_badge),
-        4 => (p.done_bar, p.done_badge),
-        _ => (p.idle_bar, p.idle_badge),
+        1 => Tag::color(ColorName::Blue).small().child(label),
+        4 => Tag::color(ColorName::Green).small().child(label),
+        5 => Tag::color(ColorName::Red).small().child(label),
+        3 => Tag::color(ColorName::Amber).small().child(label),
+        _ => Tag::secondary().small().child(label),
     }
 }
 
-fn action_meta(status: usize, real: bool) -> (&'static str, bool) {
+fn bar_color_for(status: usize, p: &Palette) -> u32 {
     match status {
-        1 => ("暂停", false),
-        2 => ("开始", true),
-        3 => ("恢复", true),
-        4 if real => ("打开目录", false),
-        4 => ("详情", false),
-        5 => ("重试", true),
-        6 => ("重下", false),
-        _ => ("详情", false),
+        1 => p.active_bar,
+        4 => p.done_bar,
+        5 => 0xef4444,
+        _ => p.idle_bar,
+    }
+}
+
+fn action_meta(status: usize, real: bool) -> (&'static str, bool, LucideIcon) {
+    match status {
+        1 => ("暂停", false, LucideIcon::Pause),
+        2 => ("开始", true, LucideIcon::Play),
+        3 => ("恢复", true, LucideIcon::Play),
+        4 if real => ("打开目录", false, LucideIcon::FolderOpen),
+        4 => ("详情", false, LucideIcon::Info),
+        5 => ("重试", true, LucideIcon::RotateCcw),
+        6 => ("重下", false, LucideIcon::RotateCcw),
+        _ => ("详情", false, LucideIcon::Info),
     }
 }
 
@@ -60,6 +72,8 @@ impl MainView {
         );
         let all_checked =
             !self.matched.is_empty() && self.matched.iter().all(|i| self.selected.contains(i));
+        let some_checked =
+            !self.matched.is_empty() && self.matched.iter().any(|i| self.selected.contains(i));
 
         let header = div()
             .flex()
@@ -75,7 +89,7 @@ impl MainView {
                     .min_w_0()
                     .child(
                         div()
-                            .text_size(px(16.))
+                            .text_size(px(18.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.fg))
                             .child(title),
@@ -94,25 +108,25 @@ impl MainView {
             .gap(px(6.))
             .flex_shrink_0()
             .child(
-                div()
-                    .flex_1()
-                    .min_w(px(160.))
-                    .child(Input::new(&self.quick_link).small()),
+                div().flex_1().min_w(px(160.)).child(
+                    field_input(&self.quick_link, self.dark)
+                        .prefix(Icon::new(LucideIcon::Link).small().text_color(rgb(p.muted))),
+                ),
             )
-            .child(btn(
+            .child(btn_icon(
                 "quick-go",
+                LucideIcon::Download,
                 "立即下载",
                 true,
-                self.dark,
                 cx,
                 |s, w, cx| s.submit_quick_link(w, cx),
             ))
             .children((self.service.is_some() && wide).then(|| {
-                btn(
+                btn_icon(
                     "quick-confirm",
+                    LucideIcon::ExternalLink,
                     "确认弹窗",
                     false,
-                    self.dark,
                     cx,
                     |s, w, cx| {
                         let raw = s.quick_link.read(cx).value().trim().to_string();
@@ -133,10 +147,13 @@ impl MainView {
             .gap(px(6.))
             .flex_shrink_0()
             .child(
-                div()
-                    .flex_1()
-                    .min_w(px(140.))
-                    .child(Input::new(&self.input).small()),
+                div().flex_1().min_w(px(140.)).child(
+                    field_input(&self.input, self.dark).prefix(
+                        Icon::new(LucideIcon::Search)
+                            .small()
+                            .text_color(rgb(p.muted)),
+                    ),
+                ),
             )
             .child(btn(
                 "list-clear",
@@ -158,11 +175,11 @@ impl MainView {
                     s.refresh();
                 },
             ))
-            .child(btn(
+            .child(btn_icon(
                 "list-sort",
+                LucideIcon::ArrowUpDown,
                 sort_label(self.sort),
                 false,
-                self.dark,
                 cx,
                 |s, _, _| {
                     s.sort = (s.sort + 1) % 3;
@@ -171,15 +188,15 @@ impl MainView {
                     s.notice = format!("已切换为{}", sort_label(s.sort));
                 },
             ))
-            .child(btn(
+            .child(btn_icon(
                 "list-density",
+                LucideIcon::LayoutList,
                 if self.compact {
                     "布局：紧凑"
                 } else {
                     "布局：舒适"
                 },
                 false,
-                self.dark,
                 cx,
                 |s, _, _| {
                     s.compact = !s.compact;
@@ -319,25 +336,14 @@ impl MainView {
             .bg(rgb(p.header))
             .border_b_1()
             .border_color(rgb(p.border))
-            .text_size(px(11.))
+            .text_size(px(11.5))
+            .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(p.muted))
             .child(
-                div()
-                    .id("head-check")
-                    .w(px(16.))
-                    .h(px(16.))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(3.))
-                    .border_1()
-                    .cursor_pointer()
-                    .border_color(rgb(if all_checked { p.active_bar } else { p.border }))
-                    .bg(rgb(if all_checked { p.active_bar } else { p.card }))
-                    .text_color(rgb(0xffffff))
-                    .text_size(px(10.))
-                    .on_click(cx.listener(|s, _, _, cx| {
+                Checkbox::new("head-check")
+                    .checked(all_checked)
+                    .indeterminate(some_checked && !all_checked)
+                    .on_change(cx.listener(|s, _, _, cx| {
                         s.confirm = None;
                         let all = !s.matched.is_empty()
                             && s.matched.iter().all(|i| s.selected.contains(i));
@@ -347,8 +353,7 @@ impl MainView {
                             s.selected.extend(s.matched.iter().copied());
                         }
                         cx.notify();
-                    }))
-                    .child(if all_checked { "✓" } else { "" }),
+                    })),
             )
             .child(div().flex_1().min_w_0().child("任务名称"))
             .child(div().w(px(104.)).flex_shrink_0().child("进度"))
@@ -371,7 +376,7 @@ impl MainView {
             )
             .child(
                 div()
-                    .w(px(60.))
+                    .w(px(90.))
                     .flex_shrink_0()
                     .flex()
                     .justify_end()
@@ -496,6 +501,7 @@ impl MainView {
                 paused: false,
             });
             self.quick_link.update(cx, |i, cx| i.set_value("", w, cx));
+            toast("已提交下载任务", false, w, cx);
             return;
         }
         let name = parsed
@@ -516,8 +522,7 @@ impl MainView {
         self.notice = format!("演示模式：已快速添加 {name}");
     }
 
-    fn detail_drawer(&self, idx: usize, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let dark = self.dark;
+    fn detail_drawer(&self, idx: usize, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let real = self.service.is_some();
         let item = &self.tasks[idx];
         let dir = if real {
@@ -546,7 +551,7 @@ impl MainView {
             .flex_shrink_0()
             .child(
                 div()
-                    .text_sm()
+                    .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.fg))
                     .child("任务详情"),
@@ -557,27 +562,31 @@ impl MainView {
                     .items_center()
                     .gap(px(6.))
                     .children(real.then(|| {
-                        btn(
+                        btn_icon(
                             "dr-popup",
-                            "独立进度窗",
+                            LucideIcon::ExternalLink,
+                            "进度窗",
                             false,
-                            dark,
                             cx,
                             move |s, _, cx| {
                                 s.open_progress_popup_for_idx(idx, cx);
                             },
                         )
+                        .small()
                     }))
-                    .child(btn("dr-close", "关闭", false, dark, cx, |s, _, _| {
-                        s.detail = None;
-                    })),
+                    .child(
+                        Button::new("dr-close")
+                            .ghost()
+                            .small()
+                            .icon(LucideIcon::X)
+                            .tooltip("关闭详情 (Esc)")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.detail = None;
+                                cx.notify();
+                            })),
+                    ),
             );
-        let status_color = match item.status {
-            1 => p.active_bar,
-            4 => p.done_bar,
-            _ => p.idle_bar,
-        };
-        let (_, badge_c) = status_colors(item.status, p);
+        let status_color = bar_color_for(item.status, p);
         let mut body = div()
             .flex()
             .flex_col()
@@ -595,28 +604,19 @@ impl MainView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_sm()
+                            .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.fg))
                             .child(item.name.clone()),
                     )
-                    .child(
-                        div()
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded(px(4.))
-                            .bg(rgb(badge_c.0))
-                            .text_color(rgb(badge_c.1))
-                            .text_size(px(11.))
-                            .child(STATUS.get(item.status).copied().unwrap_or("未知")),
-                    ),
+                    .child(status_tag(item.status)),
             )
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .text_xs()
+                    .text_size(px(11.5))
                     .text_color(rgb(p.muted))
                     .child(format!("来源：{}", item.url))
                     .child(format!("目录：{save_dir}")),
@@ -635,25 +635,18 @@ impl MainView {
                             .child(div().text_color(rgb(p.muted)).child("当前进度"))
                             .child(
                                 div()
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(12.5))
                                     .font_semibold()
                                     .text_color(rgb(p.fg))
                                     .child(format!("{}%", item.percent)),
                             ),
                     )
                     .child(
-                        div()
-                            .w_full()
-                            .h(px(6.))
-                            .rounded(px(3.))
-                            .bg(rgb(p.track))
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .h_full()
-                                    .rounded(px(3.))
-                                    .bg(rgb(status_color))
-                                    .w(relative(item.percent.min(100) as f32 / 100.0)),
-                            ),
+                        Progress::new(("dr-prog", idx))
+                            .small()
+                            .value(item.percent.min(100) as f32)
+                            .color(rgb(status_color)),
                     )
                     .children(
                         real.then(|| self.stats(idx))
@@ -667,40 +660,53 @@ impl MainView {
                     .flex_wrap()
                     .gap(px(6.))
                     .children((item.status == 1).then(|| {
-                        btn("dr-pause", "暂停", false, dark, cx, move |s, _, _| {
-                            s.control(idx, 3);
-                        })
+                        btn_icon(
+                            "dr-pause",
+                            LucideIcon::Pause,
+                            "暂停",
+                            false,
+                            cx,
+                            move |s, _, _| {
+                                s.control(idx, 3);
+                            },
+                        )
+                        .small()
                     }))
                     .children(matches!(item.status, 2 | 3).then(|| {
-                        btn("dr-resume", "继续", true, dark, cx, move |s, _, _| {
-                            s.control(idx, 1);
-                        })
+                        btn_icon(
+                            "dr-resume",
+                            LucideIcon::Play,
+                            "继续",
+                            true,
+                            cx,
+                            move |s, _, _| {
+                                s.control(idx, 1);
+                            },
+                        )
+                        .small()
                     }))
                     .children(matches!(item.status, 4..=6).then(|| {
-                        btn(
+                        btn_icon(
                             "dr-retry",
+                            LucideIcon::RotateCcw,
                             if item.status == 4 {
                                 "重新下载"
                             } else {
                                 "重试"
                             },
                             item.status == 5,
-                            dark,
                             cx,
                             move |s, _, _| {
                                 s.control(idx, 1);
                             },
                         )
+                        .small()
                     })),
             );
         if real {
-            body = body.child(
-                div()
-                    .pt(px(8.))
-                    .border_t_1()
-                    .border_color(rgb(p.border))
-                    .child(self.task_panel(idx, cx)),
-            );
+            body = body
+                .child(Separator::horizontal())
+                .child(self.task_panel(idx, cx));
         }
         let island = div()
             .w(px(344.))
@@ -723,6 +729,16 @@ impl MainView {
                     .id("drawer-scroll")
                     .child(body),
             );
+        let animated = if self.bench.is_none() {
+            EffectTransition::new(std::time::Duration::from_millis(180))
+                .ease(ease_out_cubic)
+                .slide_x(px(16.0), px(0.0))
+                .fade(0.0, 1.0)
+                .apply(island, ("detail-island", idx))
+                .into_any_element()
+        } else {
+            island.into_any_element()
+        };
         div()
             .h_full()
             .py(px(12.))
@@ -731,238 +747,8 @@ impl MainView {
             .flex()
             .flex_col()
             .flex_shrink_0()
-            .child(island)
-    }
-
-    pub(super) fn render_ctx_menu(
-        &self,
-        window: &Window,
-        p: &Palette,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let (idx, pos) = self.ctx_menu?;
-        let item = self.tasks.get(idx)?;
-        let real = self.service.is_some();
-        let rec_id = real
-            .then(|| self.records.get(idx).map(|r| r.id.clone()))
-            .flatten();
-        let url = item.url.clone();
-        let status = item.status;
-        let vp = window.viewport_size();
-        let left = f32::from(pos.x)
-            .min((f32::from(vp.width) - 184.0).max(8.0))
-            .max(8.0);
-        let top = f32::from(pos.y)
-            .min((f32::from(vp.height) - 250.0).max(8.0))
-            .max(8.0);
-        let dark = self.dark;
-
-        type MenuAction = Box<dyn Fn(&mut MainView, &mut Window, &mut Context<MainView>)>;
-        let menu_item = |id: &'static str,
-                         label: &'static str,
-                         danger: bool,
-                         cx: &mut Context<Self>,
-                         f: MenuAction| {
-            let fg = if danger {
-                if dark { 0xfca5a5 } else { 0xb91c1c }
-            } else {
-                p.fg
-            };
-            let hover_bg = if danger {
-                if dark { 0x3b1d23 } else { 0xfef2f2 }
-            } else {
-                p.header
-            };
-            div()
-                .id(id)
-                .h(px(28.))
-                .px(px(10.))
-                .rounded(px(4.))
-                .flex()
-                .items_center()
-                .text_xs()
-                .text_color(rgb(fg))
-                .hover(move |s| s.bg(rgb(hover_bg)))
-                .cursor_pointer()
-                .on_click(cx.listener(move |s, _, w, cx| {
-                    s.ctx_menu = None;
-                    f(s, w, cx);
-                    cx.notify();
-                }))
-                .child(label)
-        };
-
-        let mut items: Vec<AnyElement> = Vec::new();
-        if let Some(tid) = rec_id.clone() {
-            items.push(
-                menu_item(
-                    "ctx-open-dir",
-                    "打开所在目录",
-                    false,
-                    cx,
-                    Box::new(move |s, _, _| s.ops_open_dir(&tid)),
-                )
-                .into_any_element(),
-            );
-        }
-        items.push(
-            menu_item(
-                "ctx-copy-url",
-                "复制下载链接",
-                false,
-                cx,
-                Box::new(move |s, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                    s.notice = "已复制下载链接".into();
-                }),
-            )
-            .into_any_element(),
-        );
-        if real {
-            items.push(
-                menu_item(
-                    "ctx-progress",
-                    "打开独立进度窗",
-                    false,
-                    cx,
-                    Box::new(move |s, _, cx| s.open_progress_popup_for_idx(idx, cx)),
-                )
-                .into_any_element(),
-            );
-        }
-        if status == 1 {
-            items.push(
-                menu_item(
-                    "ctx-pause",
-                    "暂停下载",
-                    false,
-                    cx,
-                    Box::new(move |s, _, _| s.control(idx, 3)),
-                )
-                .into_any_element(),
-            );
-        } else if matches!(status, 2 | 3) {
-            items.push(
-                menu_item(
-                    "ctx-resume",
-                    "恢复下载",
-                    false,
-                    cx,
-                    Box::new(move |s, _, _| s.control(idx, 1)),
-                )
-                .into_any_element(),
-            );
-        } else if matches!(status, 4..=6) {
-            items.push(
-                menu_item(
-                    "ctx-retry",
-                    if status == 4 {
-                        "重新下载"
-                    } else {
-                        "重试下载"
-                    },
-                    false,
-                    cx,
-                    Box::new(move |s, _, _| s.control(idx, 1)),
-                )
-                .into_any_element(),
-            );
-        }
-        items.push(
-            menu_item(
-                "ctx-detail",
-                "查看详情",
-                false,
-                cx,
-                Box::new(move |s, w, _| {
-                    s.detail = Some(idx);
-                    if w.viewport_size().width < px(1000.0) {
-                        s.go(2);
-                    }
-                }),
-            )
-            .into_any_element(),
-        );
-        if matches!(status, 1..=3) {
-            items.push(
-                div()
-                    .pt(px(3.))
-                    .mt(px(3.))
-                    .border_t_1()
-                    .border_color(rgb(p.border))
-                    .child(menu_item(
-                        "ctx-cancel",
-                        "取消任务",
-                        true,
-                        cx,
-                        Box::new(move |s, _, _| {
-                            s.confirm = Some(idx);
-                        }),
-                    ))
-                    .into_any_element(),
-            );
-        } else if let Some(tid) = rec_id {
-            items.push(
-                div()
-                    .pt(px(3.))
-                    .mt(px(3.))
-                    .border_t_1()
-                    .border_color(rgb(p.border))
-                    .child(menu_item(
-                        "ctx-remove",
-                        "移除记录",
-                        true,
-                        cx,
-                        Box::new(move |s, _, _| {
-                            s.detail = None;
-                            s.ops_confirm_remove(&tid);
-                        }),
-                    ))
-                    .into_any_element(),
-            );
-        }
-
-        Some(
-            div()
-                .id("ctx-backdrop")
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|s, _, _, cx| {
-                        s.ctx_menu = None;
-                        cx.notify();
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(|s, _, _, cx| {
-                        s.ctx_menu = None;
-                        cx.notify();
-                    }),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(left))
-                        .top(px(top))
-                        .w(px(172.))
-                        .p(px(4.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .bg(rgb(p.card))
-                        .shadow_lg()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .children(items),
-                )
-                .into_any_element(),
-        )
+            .child(animated)
+            .into_any_element()
     }
 
     fn batch_apply(&mut self, next: usize, allow: &[usize], verb: &str) {
@@ -1198,7 +984,7 @@ impl MainView {
         )
     }
 
-    fn empty_state(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn empty_state(&self, _p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let has_tasks = !self.tasks.is_empty();
         let title = if has_tasks {
             "没有匹配的任务"
@@ -1212,13 +998,13 @@ impl MainView {
         } else {
             "当前内存预览列表为空，点击下方按钮创建下载任务"
         };
-        let mut actions = div().flex().items_center().gap(px(8.)).pt(px(4.));
+        let mut actions = div().flex().items_center().justify_center().gap(px(8.));
         if has_tasks {
-            actions = actions.child(btn(
+            actions = actions.child(btn_icon(
                 "empty-reset",
+                LucideIcon::RotateCcw,
                 "重置筛选与搜索",
                 true,
-                self.dark,
                 cx,
                 |s, window, cx| {
                     s.filter = 0;
@@ -1230,41 +1016,34 @@ impl MainView {
                 },
             ));
         }
-        actions = actions.child(btn(
+        actions = actions.child(btn_icon(
             "empty-new",
+            LucideIcon::Plus,
             "新建下载",
             !has_tasks,
-            self.dark,
             cx,
             |s, _, _| {
                 s.go(1);
             },
         ));
 
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .items_center()
-            .justify_center()
-            .gap(px(6.))
-            .p(px(24.))
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.fg))
-                    .child(title),
+        Empty::new()
+            .header(
+                EmptyHeader::new()
+                    .media(
+                        EmptyMedia::new()
+                            .with_variant(EmptyMediaVariant::Icon)
+                            .child(Icon::new(if has_tasks {
+                                LucideIcon::Search
+                            } else {
+                                LucideIcon::Inbox
+                            })),
+                    )
+                    .title(EmptyTitle::new().child(title))
+                    .description(EmptyDescription::new().child(desc)),
             )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(p.muted))
-                    .child(desc),
-            )
-            .child(actions)
+            .content(EmptyContent::new().child(actions))
+            .into_any_element()
     }
 
     fn task_row(&self, pos: usize, idx: usize, wide: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -1272,10 +1051,14 @@ impl MainView {
         let item = &self.tasks[idx];
         let checked = self.selected.contains(&idx);
         let pct = item.percent.min(100);
-        let (bar_c, badge_c) = status_colors(item.status, &p);
+        let bar_c = bar_color_for(item.status, &p);
         let real = self.service.is_some();
-        let (act_label, act_primary) = action_meta(item.status, real);
-        let status_text = STATUS.get(item.status).copied().unwrap_or("未知");
+        let rec_id = real
+            .then(|| self.records.get(idx).map(|r| r.id.clone()))
+            .flatten();
+        let url_copy = item.url.clone();
+        let status = item.status;
+        let (act_label, act_primary, act_icon) = action_meta(item.status, real);
         let row_h = if self.compact { 42. } else { 56. };
         let speed_col = wide.then(|| {
             let text = if item.status == 4 {
@@ -1295,27 +1078,15 @@ impl MainView {
                 .flex_shrink_0()
                 .flex()
                 .justify_end()
-                .text_xs()
+                .font_family(MONO_FONT)
+                .text_size(px(11.5))
                 .child(text)
         });
 
-        let check = div()
-            .id(("chk", idx))
-            .w(px(16.))
-            .h(px(16.))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(3.))
-            .border_1()
-            .cursor_pointer()
-            .border_color(rgb(if checked { p.active_bar } else { p.border }))
-            .bg(rgb(if checked { p.active_bar } else { p.card }))
-            .text_color(rgb(0xffffff))
-            .text_size(px(10.))
-            .on_click(cx.listener(move |s, ev: &ClickEvent, _, cx| {
-                if ev.modifiers().shift
+        let check = Checkbox::new(("chk", idx))
+            .checked(checked)
+            .on_change(cx.listener(move |s, _, w, cx| {
+                if w.modifiers().shift
                     && let Some(anchor) = s.last_clicked_pos
                 {
                     let (a, b) = (anchor.min(pos), anchor.max(pos));
@@ -1335,8 +1106,7 @@ impl MainView {
                 s.last_clicked_pos = Some(pos);
                 s.confirm = None;
                 cx.notify();
-            }))
-            .child(if checked { "✓" } else { "" });
+            }));
 
         let mut info = div()
             .id(("open", idx))
@@ -1361,25 +1131,13 @@ impl MainView {
                     .items_center()
                     .gap(px(6.))
                     .min_w_0()
-                    .child(
-                        div()
-                            .px(px(5.))
-                            .py(px(1.))
-                            .flex_shrink_0()
-                            .rounded(px(3.))
-                            .bg(rgb(p.header))
-                            .border_1()
-                            .border_color(rgb(p.border))
-                            .text_size(px(10.))
-                            .text_color(rgb(p.muted))
-                            .child(file_tag(&item.name)),
-                    )
+                    .child(Tag::secondary().xsmall().child(file_tag(&item.name)))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(13.))
+                            .text_size(px(13.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.fg))
                             .child(item.name.clone()),
@@ -1423,7 +1181,7 @@ impl MainView {
                 div()
                     .w_full()
                     .truncate()
-                    .text_size(px(11.))
+                    .text_size(px(11.5))
                     .text_color(rgb(p.muted))
                     .child(display_sub),
             );
@@ -1436,24 +1194,18 @@ impl MainView {
             .w(px(104.))
             .flex_shrink_0()
             .child(
-                div()
-                    .w(px(66.))
-                    .h(px(6.))
-                    .rounded(px(3.))
-                    .bg(rgb(p.track))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .h_full()
-                            .rounded(px(3.))
-                            .w(px(66.0 * (pct as f32 / 100.0)))
-                            .bg(rgb(bar_c)),
-                    ),
+                div().w(px(66.)).child(
+                    Progress::new(("row-prog", idx))
+                        .small()
+                        .value(pct as f32)
+                        .color(rgb(bar_c)),
+                ),
             )
             .child(
                 div()
-                    .w(px(32.))
-                    .text_size(px(11.))
+                    .w(px(34.))
+                    .font_family(MONO_FONT)
+                    .text_size(px(11.5))
                     .text_color(rgb(p.muted))
                     .child(format!("{pct}%")),
             );
@@ -1463,27 +1215,14 @@ impl MainView {
             .flex_shrink_0()
             .flex()
             .justify_center()
-            .child(
-                div()
-                    .px(px(6.))
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .bg(rgb(badge_c.0))
-                    .text_color(rgb(badge_c.1))
-                    .text_size(px(11.))
-                    .child(status_text),
-            );
+            .child(status_tag(item.status));
 
-        let act = div()
-            .w(px(74.))
-            .flex_shrink_0()
-            .flex()
-            .justify_end()
-            .child(btn(
+        let act = div().w(px(90.)).flex_shrink_0().flex().justify_end().child(
+            btn_icon(
                 SharedString::from(format!("act-{idx}")),
+                act_icon,
                 act_label,
                 act_primary,
-                self.dark,
                 cx,
                 move |s, w, _| {
                     s.confirm = None;
@@ -1543,9 +1282,13 @@ impl MainView {
                     s.refresh();
                     s.notice = msg;
                 },
-            ));
+            )
+            .small(),
+        );
 
+        let weak = cx.entity().downgrade();
         div()
+            .id(("task-row", idx))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -1559,13 +1302,137 @@ impl MainView {
             .border_color(rgb(p.border))
             .bg(rgb(if checked { p.header } else { p.card }))
             .hover(|s| s.bg(rgb(p.header)))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |s, ev: &MouseDownEvent, _, cx| {
-                    s.ctx_menu = Some((idx, ev.position));
-                    cx.notify();
-                }),
-            )
+            .context_menu(move |mut menu, _w, _cx| {
+                if let Some(tid) = rec_id.clone() {
+                    let wk = weak.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new("打开所在目录")
+                            .icon(LucideIcon::FolderOpen)
+                            .on_click(move |_, _, cx| {
+                                let _ = wk.update(cx, |s, cx| {
+                                    s.ops_open_dir(&tid);
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                {
+                    let wk = weak.clone();
+                    let u = url_copy.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new("复制下载链接")
+                            .icon(LucideIcon::Copy)
+                            .on_click(move |_, w, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(u.clone()));
+                                let _ = wk.update(cx, |s, cx| {
+                                    s.notice = "已复制下载链接".into();
+                                    cx.notify();
+                                });
+                                toast("已复制下载链接", false, w, cx);
+                            }),
+                    );
+                }
+                if real {
+                    let wk = weak.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new("打开独立进度窗")
+                            .icon(LucideIcon::ExternalLink)
+                            .on_click(move |_, _, cx| {
+                                let _ = wk.update(cx, |s, cx| {
+                                    s.open_progress_popup_for_idx(idx, cx);
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                if status == 1 {
+                    let wk = weak.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new("暂停下载")
+                            .icon(LucideIcon::Pause)
+                            .on_click(move |_, _, cx| {
+                                let _ = wk.update(cx, |s, cx| {
+                                    s.control(idx, 3);
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                } else if matches!(status, 2 | 3) {
+                    let wk = weak.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new("恢复下载")
+                            .icon(LucideIcon::Play)
+                            .on_click(move |_, _, cx| {
+                                let _ = wk.update(cx, |s, cx| {
+                                    s.control(idx, 1);
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                } else if matches!(status, 4..=6) {
+                    let wk = weak.clone();
+                    let lbl = if status == 4 {
+                        "重新下载"
+                    } else {
+                        "重试下载"
+                    };
+                    menu = menu.item(
+                        PopupMenuItem::new(lbl)
+                            .icon(LucideIcon::RotateCcw)
+                            .on_click(move |_, _, cx| {
+                                let _ = wk.update(cx, |s, cx| {
+                                    s.control(idx, 1);
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                {
+                    let wk = weak.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new("查看详情")
+                            .icon(LucideIcon::Info)
+                            .on_click(move |_, w, cx| {
+                                let _ = wk.update(cx, |s, cx| {
+                                    s.detail = Some(idx);
+                                    if w.viewport_size().width < px(1000.0) {
+                                        s.go(2);
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                if matches!(status, 1..=3) {
+                    let wk = weak.clone();
+                    menu = menu.separator().item(
+                        PopupMenuItem::new("取消任务")
+                            .icon(LucideIcon::X)
+                            .danger()
+                            .on_click(move |_, _, cx| {
+                                let _ = wk.update(cx, |s, cx| {
+                                    s.confirm = Some(idx);
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                } else if let Some(tid) = rec_id.clone() {
+                    let wk = weak.clone();
+                    menu = menu.separator().item(
+                        PopupMenuItem::new("移除记录")
+                            .icon(LucideIcon::Trash)
+                            .danger()
+                            .on_click(move |_, _, cx| {
+                                let _ = wk.update(cx, |s, cx| {
+                                    s.detail = None;
+                                    s.ops_confirm_remove(&tid);
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
             .child(check)
             .child(info)
             .child(progress)

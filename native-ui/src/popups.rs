@@ -41,7 +41,7 @@ pub(crate) fn sparkline_curve_points(
     if samples.is_empty() || width <= 8.0 || height <= 8.0 {
         return Vec::new();
     }
-    let pad_x = 6.0;
+    let pad_x = 10.0;
     let pad_top = 8.0;
     let pad_bottom = 6.0;
     let x0 = left + pad_x;
@@ -190,16 +190,10 @@ impl State {
     }
 
     pub(super) fn sync_theme(&mut self, dark: bool, cx: &mut App) {
-        let mode = if dark {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
-        };
         if let Some(h) = &self.confirm {
             let view = h.view.clone();
             let _ = h.window.update(cx, |_, w, cx| {
-                Theme::change(mode, Some(w), cx);
-                sync_titlebar_theme(w, dark);
+                apply_app_theme(dark, Some(w), cx);
                 view.update(cx, |v, cx| {
                     v.dark = dark;
                     cx.notify();
@@ -209,8 +203,7 @@ impl State {
         if let Some(h) = &self.progress {
             let view = h.view.clone();
             let _ = h.window.update(cx, |_, w, cx| {
-                Theme::change(mode, Some(w), cx);
-                sync_titlebar_theme(w, dark);
+                apply_app_theme(dark, Some(w), cx);
                 view.update(cx, |v, cx| {
                     v.dark = dark;
                     cx.notify();
@@ -242,46 +235,14 @@ fn popup_btn(
     label: impl Into<SharedString>,
     primary: bool,
     disabled: bool,
-    dark: bool,
+    _dark: bool,
     action: impl Fn(&mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let p = Palette::of(dark);
-    let (bg, hover_bg, border, fg) = if primary {
-        (
-            p.active_bar,
-            if dark { 0x2563eb } else { 0x1d4ed8 },
-            p.active_bar,
-            0xffffff,
-        )
-    } else {
-        (p.card, p.header, p.border, p.fg)
-    };
-    let mut el = div()
-        .id(id.into())
-        .h(px(30.0))
-        .px_3()
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(rgb(border))
-        .bg(rgb(bg))
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(fg))
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .whitespace_nowrap()
-        .child(label.into());
-    if disabled {
-        el = el.opacity(0.62);
-    } else {
-        el = el
-            .hover(move |s| s.bg(rgb(hover_bg)))
-            .cursor_pointer()
-            .on_click(move |_, w, cx| action(w, cx));
-    }
-    el
+) -> Button {
+    let b = Button::new(ElementId::Name(id.into()))
+        .label(label)
+        .disabled(disabled)
+        .on_click(move |_, w, cx| action(w, cx));
+    if primary { b.primary() } else { b }
 }
 
 fn short_url(raw: &str) -> String {
@@ -299,20 +260,14 @@ fn fmt_size(bytes: u64) -> String {
     MainView::fmt_bytes(bytes)
 }
 
-fn status_badge_colors(status: usize, p: &Palette) -> (u32, u32) {
+fn status_tag_for(status: usize, label: impl Into<SharedString>) -> Tag {
+    let text = label.into();
     match status {
-        1 => p.active_badge,
-        4 => p.done_badge,
-        5 => (0x3f1d24, 0xf87171),
-        _ => p.idle_badge,
-    }
-}
-
-fn status_badge_colors_light(status: usize, dark: bool, p: &Palette) -> (u32, u32) {
-    if status == 5 && !dark {
-        (0xfee2e2, 0xb91c1c)
-    } else {
-        status_badge_colors(status, p)
+        1 => Tag::color(ColorName::Blue).small().child(text),
+        4 => Tag::color(ColorName::Green).small().child(text),
+        5 => Tag::color(ColorName::Red).small().child(text),
+        3 => Tag::color(ColorName::Amber).small().child(text),
+        _ => Tag::secondary().small().child(text),
     }
 }
 
@@ -373,13 +328,7 @@ impl ConfirmPopup {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mode = if dark {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
-        };
-        Theme::change(mode, Some(w), cx);
-        sync_titlebar_theme(w, dark);
+        apply_app_theme(dark, Some(w), cx);
         w.set_window_title("确认下载 · Anything Downloader");
         desktop::show_window_raw(w);
 
@@ -659,15 +608,20 @@ impl Render for ConfirmPopup {
                     .gap(px(2.0))
                     .child(
                         div()
-                            .text_base()
+                            .text_size(px(17.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.fg))
                             .child("确认下载"),
                     )
-                    .child(div().text_xs().text_color(rgb(p.muted)).child(format!(
-                        "来自浏览器扩展 · {} 项待确认（强制本地保存，禁用代理与后处理）",
-                        self.previews.len()
-                    ))),
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(rgb(p.muted))
+                            .child(format!(
+                                "来自浏览器扩展 · {} 项待确认（强制本地保存，禁用代理与后处理）",
+                                self.previews.len()
+                            )),
+                    ),
             );
         if self.queue_len > 1 {
             header = header.child(
@@ -703,8 +657,8 @@ impl Render for ConfirmPopup {
             file_card = file_card
                 .child(
                     div()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.fg))
                         .truncate()
                         .child(title),
@@ -718,20 +672,24 @@ impl Render for ConfirmPopup {
                 );
             if self.can_probe {
                 let mut probe_row = line();
-                probe_row = probe_row.child(popup_btn(
-                    "cp-probe",
-                    if self.probing {
-                        "探测中..."
-                    } else {
-                        "探测大小"
-                    },
-                    false,
-                    self.probing || self.submitting,
-                    dark,
-                    move |_, cx| {
-                        view_probe.update(cx, |v, cx| v.start_probe(cx));
-                    },
-                ));
+                probe_row = probe_row.child(
+                    popup_btn(
+                        "cp-probe",
+                        if self.probing {
+                            "探测中..."
+                        } else {
+                            "探测大小"
+                        },
+                        false,
+                        self.probing || self.submitting,
+                        dark,
+                        move |_, cx| {
+                            view_probe.update(cx, |v, cx| v.start_probe(cx));
+                        },
+                    )
+                    .icon(LucideIcon::Search)
+                    .loading(self.probing),
+                );
                 if let Some(info) = &self.probe {
                     let size_txt = info.total_bytes.map_or_else(|| "大小未知".into(), fmt_size);
                     let resume_txt = if info.segmented {
@@ -745,25 +703,13 @@ impl Render for ConfirmPopup {
                         .and_then(|m| m.split(';').next())
                         .unwrap_or("—");
                     probe_row = probe_row
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(p.fg))
-                                .child(size_txt),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(p.muted))
-                                .child(mime_txt.to_string()),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(if info.segmented { p.done_bar } else { p.muted }))
-                                .child(resume_txt),
-                        );
+                        .child(Tag::color(ColorName::Blue).small().child(size_txt))
+                        .child(Tag::secondary().small().child(mime_txt.to_string()))
+                        .child(if info.segmented {
+                            Tag::color(ColorName::Green).small().child(resume_txt)
+                        } else {
+                            Tag::secondary().small().child(resume_txt)
+                        });
                 } else if let Some(err) = &self.probe_err {
                     probe_row = probe_row
                         .child(div().text_xs().text_color(rgb(0xf59e0b)).child(err.clone()));
@@ -779,13 +725,8 @@ impl Render for ConfirmPopup {
             }
             body = body.child(file_card).child(
                 panel(&p)
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(p.muted))
-                            .child("文件名（可修改）"),
-                    )
-                    .child(Input::new(&self.name_in).small()),
+                    .child(field_label("文件名（可修改）", &p))
+                    .child(field_input(&self.name_in, dark)),
             );
         } else {
             let mut list_card = panel(&p).child(
@@ -808,73 +749,68 @@ impl Render for ConfirmPopup {
         }
 
         body = body.child(
-            panel(&p)
-                .child(div().text_xs().text_color(rgb(p.muted)).child("保存目录"))
-                .child(
-                    line()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(Input::new(&self.dir_in).small()),
+            panel(&p).child(field_label("保存目录", &p)).child(
+                line()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(field_input(&self.dir_in, dark)),
+                    )
+                    .children(cfg!(target_os = "windows").then(|| {
+                        popup_btn(
+                            "cp-pick-dir",
+                            "浏览...",
+                            false,
+                            self.submitting,
+                            dark,
+                            move |_, cx| {
+                                view_pick.update(cx, |v, cx| v.pick_dir(cx));
+                            },
                         )
-                        .children(cfg!(target_os = "windows").then(|| {
-                            popup_btn(
-                                "cp-pick-dir",
-                                "浏览...",
-                                false,
-                                self.submitting,
-                                dark,
-                                move |_, cx| {
-                                    view_pick.update(cx, |v, cx| v.pick_dir(cx));
-                                },
-                            )
-                        })),
-                ),
+                        .icon(LucideIcon::FolderOpen)
+                    })),
+            ),
         );
 
         if let Some(err) = &self.error {
-            body = body.child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(rgb(0xf59e0b))
-                    .bg(rgb(if dark { 0x2b2112 } else { 0xfffbeb }))
-                    .text_xs()
-                    .text_color(rgb(if dark { 0xfcd34d } else { 0x92400e }))
-                    .child(err.clone()),
-            );
+            body = body.child(Alert::warning("cp-err", SharedString::from(err.clone())));
         }
 
         let mut right_actions = div().flex().items_center().gap_2();
         if self.can_defer {
-            right_actions = right_actions.child(popup_btn(
-                "cp-later",
-                "稍后下载",
-                false,
+            right_actions = right_actions.child(
+                popup_btn(
+                    "cp-later",
+                    "稍后下载",
+                    false,
+                    self.submitting,
+                    dark,
+                    move |w, cx| {
+                        view_later.update(cx, |v, cx| v.submit(true, w, cx));
+                    },
+                )
+                .icon(LucideIcon::Clock),
+            );
+        }
+        right_actions = right_actions.child(
+            popup_btn(
+                "cp-start",
+                if self.submitting {
+                    "提交中..."
+                } else {
+                    "立即下载"
+                },
+                true,
                 self.submitting,
                 dark,
                 move |w, cx| {
-                    view_later.update(cx, |v, cx| v.submit(true, w, cx));
+                    view_go.update(cx, |v, cx| v.submit(false, w, cx));
                 },
-            ));
-        }
-        right_actions = right_actions.child(popup_btn(
-            "cp-start",
-            if self.submitting {
-                "提交中..."
-            } else {
-                "立即下载"
-            },
-            true,
-            self.submitting,
-            dark,
-            move |w, cx| {
-                view_go.update(cx, |v, cx| v.submit(false, w, cx));
-            },
-        ));
+            )
+            .icon(LucideIcon::Download)
+            .loading(self.submitting),
+        );
 
         let footer = div()
             .flex()
@@ -887,25 +823,45 @@ impl Render for ConfirmPopup {
             .border_t_1()
             .border_color(rgb(p.border))
             .flex_shrink_0()
-            .child(popup_btn(
-                "cp-cancel",
-                "取消",
-                false,
-                self.submitting,
-                dark,
-                move |w, cx| {
-                    view_cancel.update(cx, |v, cx| v.cancel(w, cx));
-                },
-            ))
+            .child(
+                popup_btn(
+                    "cp-cancel",
+                    "取消",
+                    false,
+                    self.submitting,
+                    dark,
+                    move |w, cx| {
+                        view_cancel.update(cx, |v, cx| v.cancel(w, cx));
+                    },
+                )
+                .icon(LucideIcon::X),
+            )
             .child(right_actions);
+
+        let title_bar = TitleBar::new().child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(img(brand_logo()).w(px(16.0)).h(px(16.0)).rounded(px(4.0)))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.fg))
+                        .child("确认下载"),
+                )
+                .child(Tag::secondary().xsmall().child("独立弹窗")),
+        );
 
         div()
             .size_full()
-            .font_family("Microsoft YaHei UI")
+            .font_family(UI_FONT)
             .bg(rgb(p.bg))
             .text_color(rgb(p.fg))
             .flex()
             .flex_col()
+            .child(title_bar)
             .child(header)
             .child(body.overflow_y_scrollbar().id("confirm-popup-body"))
             .child(footer)
@@ -939,13 +895,7 @@ impl ProgressPopup {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mode = if dark {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
-        };
-        Theme::change(mode, Some(w), cx);
-        sync_titlebar_theme(w, dark);
+        apply_app_theme(dark, Some(w), cx);
         w.set_window_title("下载进度 · Anything Downloader");
         desktop::show_window_raw(w);
 
@@ -1222,54 +1172,29 @@ impl Render for ProgressPopup {
         } else {
             ("等待下载任务...".into(), String::new(), false)
         };
-        let v_tab0 = view.clone();
-        let v_tab1 = view.clone();
-        let mut tabs = line()
-            .child(popup_btn(
-                "pp-tab-0",
-                "传输进度",
-                self.tab == 0,
-                false,
-                dark,
-                move |_, cx| {
-                    v_tab0.update(cx, |s, cx| {
-                        s.tab = 0;
+        let v_tab = view.clone();
+        let mut tabs = line().child(
+            TabBar::new("pp-tabs")
+                .segmented()
+                .selected_index(self.tab)
+                .on_click(move |ix: &usize, _, cx| {
+                    let next = *ix;
+                    v_tab.update(cx, |s, cx| {
+                        s.tab = next;
                         cx.notify();
                     });
-                },
-            ))
-            .child(popup_btn(
-                "pp-tab-1",
-                "单任务限速",
-                self.tab == 1,
-                terminal,
-                dark,
-                move |_, cx| {
-                    v_tab1.update(cx, |s, cx| {
-                        s.tab = 1;
-                        cx.notify();
-                    });
-                },
-            ));
+                })
+                .child(Tab::new().label("传输进度"))
+                .child(Tab::new().label("单任务限速").disabled(terminal)),
+        );
         if let Some(r) = &rec_opt {
-            let (bg, fg) = status_badge_colors_light(r.status, dark, &p);
-            tabs = tabs.child(
-                div()
-                    .px_2()
-                    .py(px(2.0))
-                    .rounded(px(4.0))
-                    .bg(rgb(bg))
-                    .text_color(rgb(fg))
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(r.phase.clone()),
-            );
+            tabs = tabs.child(status_tag_for(r.status, r.phase.clone()));
         }
 
         top = top
             .child(
                 div()
-                    .text_base()
+                    .text_size(px(17.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.fg))
                     .truncate()
@@ -1278,7 +1203,7 @@ impl Render for ProgressPopup {
             .when(!url_sub.is_empty(), |el| {
                 el.child(
                     div()
-                        .text_xs()
+                        .text_size(px(12.0))
                         .text_color(rgb(p.muted))
                         .truncate()
                         .child(url_sub),
@@ -1316,7 +1241,17 @@ impl Render for ProgressPopup {
                 } else {
                     "—".into()
                 };
-                let kv = |k: &'static str, v: String| {
+                let kv = |k: &'static str, v: String, mono: bool| {
+                    let mut val = div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.fg));
+                    if mono {
+                        val = val.font_family(MONO_FONT);
+                    }
                     div()
                         .flex()
                         .items_center()
@@ -1326,20 +1261,11 @@ impl Render for ProgressPopup {
                             div()
                                 .w(px(64.0))
                                 .flex_shrink_0()
-                                .text_xs()
+                                .text_size(px(12.0))
                                 .text_color(rgb(p.muted))
                                 .child(k),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(p.fg))
-                                .child(v),
-                        )
+                        .child(val.child(v))
                 };
                 let metric_card = panel(&p).child(
                     div()
@@ -1347,12 +1273,12 @@ impl Render for ProgressPopup {
                         .flex_wrap()
                         .gap_x_4()
                         .gap_y_2()
-                        .child(kv("当前状态", rec.phase.clone()))
-                        .child(kv("文件大小", total_txt))
-                        .child(kv("已下载", dl_txt))
-                        .child(kv("当前速度", speed_txt))
-                        .child(kv("预计剩余", eta_txt))
-                        .child(kv("断点续传", resume_txt)),
+                        .child(kv("当前状态", rec.phase.clone(), false))
+                        .child(kv("文件大小", total_txt, true))
+                        .child(kv("已下载", dl_txt, true))
+                        .child(kv("当前速度", speed_txt, true))
+                        .child(kv("预计剩余", eta_txt, true))
+                        .child(kv("断点续传", resume_txt, false)),
                 );
 
                 let bar_color = match rec.status {
@@ -1387,8 +1313,8 @@ impl Render for ProgressPopup {
                                     rgba((border_color << 8) | if dark { 0x66 } else { 0x99 });
                                 for gy in [y_top, y_mid, y_bottom] {
                                     let mut g = PathBuilder::stroke(px(1.0));
-                                    g.move_to(point(px(left + 6.0), px(gy)));
-                                    g.line_to(point(px(left + w - 6.0), px(gy)));
+                                    g.move_to(point(px(left + 10.0), px(gy)));
+                                    g.line_to(point(px(left + w - 10.0), px(gy)));
                                     if let Ok(path) = g.build() {
                                         window.paint_path(path, guide_color);
                                     }
@@ -1507,25 +1433,19 @@ impl Render for ProgressPopup {
                             .items_center()
                             .gap_3()
                             .child(
-                                div()
-                                    .flex_1()
-                                    .h(px(14.0))
-                                    .rounded(px(7.0))
-                                    .bg(rgb(p.track))
-                                    .overflow_hidden()
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .rounded(px(7.0))
-                                            .bg(rgb(bar_color))
-                                            .w(relative(rec.percent as f32 / 100.0)),
-                                    ),
+                                div().flex_1().child(
+                                    Progress::new("pp-main-prog")
+                                        .large()
+                                        .value(rec.percent as f32)
+                                        .color(rgb(bar_color)),
+                                ),
                             )
                             .child(
                                 div()
-                                    .w(px(44.0))
+                                    .w(px(46.0))
                                     .text_right()
-                                    .text_sm()
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(14.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(p.fg))
                                     .child(format!("{}%", rec.percent)),
@@ -1535,18 +1455,10 @@ impl Render for ProgressPopup {
                 body = body.child(metric_card).child(prog_card);
 
                 if !rec.error.is_empty() {
-                    body = body.child(
-                        div()
-                            .px_3()
-                            .py_2()
-                            .rounded(px(6.0))
-                            .border_1()
-                            .border_color(rgb(0xef4444))
-                            .bg(rgb(if dark { 0x35171c } else { 0xfef2f2 }))
-                            .text_xs()
-                            .text_color(rgb(if dark { 0xfca5a5 } else { 0x991b1b }))
-                            .child(format!("错误：{}", rec.error)),
-                    );
+                    body = body.child(Alert::error(
+                        "pp-err",
+                        SharedString::from(format!("错误：{}", rec.error)),
+                    ));
                 }
                 if rec.status == 4 && !rec.dir.is_empty() {
                     body = body.child(
@@ -1665,7 +1577,7 @@ impl Render for ProgressPopup {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .child(Input::new(&self.rate_in).small()),
+                                        .child(field_input(&self.rate_in, dark)),
                                 )
                                 .child(popup_btn(
                                     "pp-rate-apply",
@@ -1937,15 +1849,40 @@ impl Render for ProgressPopup {
             .child(left_actions)
             .child(right_actions);
 
+        let title_bar = TitleBar::new().child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(img(brand_logo()).w(px(16.0)).h(px(16.0)).rounded(px(4.0)))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.fg))
+                        .child("下载进度"),
+                )
+                .child(Tag::secondary().xsmall().child("独立弹窗")),
+        );
+
+        let animated_body = EffectTransition::new(std::time::Duration::from_millis(120))
+            .ease(ease_out_cubic)
+            .fade(0.88, 1.0)
+            .apply(
+                body.overflow_y_scrollbar().id("progress-popup-body"),
+                ("pp-tab-body", self.tab),
+            );
+
         div()
             .size_full()
-            .font_family("Microsoft YaHei UI")
+            .font_family(UI_FONT)
             .bg(rgb(p.bg))
             .text_color(rgb(p.fg))
             .flex()
             .flex_col()
+            .child(title_bar)
             .child(top)
-            .child(body.overflow_y_scrollbar().id("progress-popup-body"))
+            .child(animated_body)
             .child(footer)
     }
 }
@@ -1979,26 +1916,33 @@ impl MainView {
         let main_view = cx.entity().downgrade();
         let dark = self.dark;
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(600.0), px(490.0)), cx)),
-            window_min_size: Some(size(px(460.0), px(380.0))),
+            window_bounds: Some(WindowBounds::centered(None, size(px(600.0), px(520.0)), cx)),
+            window_min_size: Some(size(px(460.0), px(410.0))),
             focus: true,
             show: true,
-            ..WindowOptions::default()
+            ..TitleBar::window_options()
         };
+        let slot: Arc<Mutex<Option<Entity<ConfirmPopup>>>> = Arc::new(Mutex::new(None));
+        let slot_in = Arc::clone(&slot);
         let open_task = gpui_kit::open_window(options, cx, move |w, cx| {
-            cx.new(|cx| ConfirmPopup::new(main_view.clone(), dark, snap.clone(), w, cx))
+            let view = cx.new(|cx| ConfirmPopup::new(main_view.clone(), dark, snap.clone(), w, cx));
+            if let Ok(mut guard) = slot_in.lock() {
+                *guard = Some(view.clone());
+            }
+            cx.new(|cx| Root::new(view, w, cx))
         });
         let main_done = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
             let res = open_task.await;
+            let inner = slot.lock().ok().and_then(|mut g| g.take());
             cx.update(|cx| {
                 let _ = main_done.update(cx, |main, _| {
                     main.popups.confirm_opening = false;
-                    match res {
-                        Ok((window, view)) => {
+                    match (res, inner) {
+                        (Ok((window, _)), Some(view)) => {
                             main.popups.confirm = Some(PopupHandle { window, view });
                         }
-                        Err(_) => {
+                        _ => {
                             main.notice = "独立确认弹窗打开失败，请在浏览器扩展页确认".into();
                         }
                     }
@@ -2115,14 +2059,16 @@ impl MainView {
         let targets = self.popups.targets.clone();
         let records = self.tracked_records_snapshot();
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(640.0), px(560.0)), cx)),
-            window_min_size: Some(size(px(500.0), px(400.0))),
+            window_bounds: Some(WindowBounds::centered(None, size(px(640.0), px(590.0)), cx)),
+            window_min_size: Some(size(px(500.0), px(430.0))),
             focus: raise,
             show: true,
-            ..WindowOptions::default()
+            ..TitleBar::window_options()
         };
+        let slot: Arc<Mutex<Option<Entity<ProgressPopup>>>> = Arc::new(Mutex::new(None));
+        let slot_in = Arc::clone(&slot);
         let open_task = gpui_kit::open_window(options, cx, move |w, cx| {
-            cx.new(|cx| {
+            let view = cx.new(|cx| {
                 ProgressPopup::new(
                     main_window,
                     main_view.clone(),
@@ -2132,20 +2078,25 @@ impl MainView {
                     w,
                     cx,
                 )
-            })
+            });
+            if let Ok(mut guard) = slot_in.lock() {
+                *guard = Some(view.clone());
+            }
+            cx.new(|cx| Root::new(view, w, cx))
         });
         let main_done = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
             let res = open_task.await;
+            let inner = slot.lock().ok().and_then(|mut g| g.take());
             cx.update(|cx| {
                 let _ = main_done.update(cx, |main, cx| {
                     main.popups.progress_opening = false;
-                    match res {
-                        Ok((window, view)) => {
+                    match (res, inner) {
+                        (Ok((window, _)), Some(view)) => {
                             main.popups.progress = Some(PopupHandle { window, view });
                             main.sync_progress_popup(cx);
                         }
-                        Err(_) => {
+                        _ => {
                             main.notice = "独立进度弹窗打开失败".into();
                         }
                     }
@@ -2183,9 +2134,9 @@ mod tests {
 
         let single = sparkline_curve_points(&[100], 10.0, 20.0, 100.0, 58.0);
         assert_eq!(single.len(), 2);
-        assert!((single[0].0 - 16.0).abs() < 1e-3);
+        assert!((single[0].0 - 20.0).abs() < 1e-3);
         assert!((single[0].1 - 72.0).abs() < 1e-3);
-        assert!((single[1].0 - 104.0).abs() < 1e-3);
+        assert!((single[1].0 - 100.0).abs() < 1e-3);
         assert!(single[1].1 < single[0].1 && single[1].1 >= 28.0);
 
         let flat = sparkline_curve_points(&[0, 0, 0], 0.0, 0.0, 100.0, 58.0);

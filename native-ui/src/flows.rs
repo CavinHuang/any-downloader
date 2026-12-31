@@ -67,47 +67,43 @@ fn card(p: &Palette) -> Div {
     div()
         .flex()
         .flex_col()
-        .gap_2()
-        .p_3()
-        .rounded_lg()
+        .gap(px(10.0))
+        .p(px(14.0))
+        .rounded(px(10.0))
         .bg(rgb(p.card))
         .border_1()
         .border_color(rgb(p.border))
         .flex_shrink_0()
 }
 
-fn status_badge(p: &Palette, status: usize) -> Div {
-    let (bg, fg) = match status {
-        1 => p.active_badge,
-        4 => p.done_badge,
-        _ => p.idle_badge,
-    };
-    div()
-        .flex_shrink_0()
-        .px_2()
-        .py_1()
-        .rounded_full()
-        .bg(rgb(bg))
-        .text_color(rgb(fg))
-        .text_xs()
-        .font_medium()
-        .child(status_label(status))
+fn status_badge(_p: &Palette, status: usize) -> Tag {
+    let label = status_label(status);
+    match status {
+        1 => Tag::color(ColorName::Blue).small().child(label),
+        4 => Tag::color(ColorName::Green).small().child(label),
+        5 => Tag::color(ColorName::Red).small().child(label),
+        3 => Tag::color(ColorName::Amber).small().child(label),
+        _ => Tag::secondary().small().child(label),
+    }
 }
 
-fn progress_bar(p: &Palette, percent: u8, status: usize, height: f32) -> Div {
+fn progress_bar(
+    id: impl Into<ElementId>,
+    p: &Palette,
+    percent: u8,
+    status: usize,
+    height: f32,
+) -> Progress {
     let fill = match status {
         1 => p.active_bar,
         4 => p.done_bar,
+        5 => 0xef4444,
         _ => p.idle_bar,
     };
-    let frac = (percent.min(100) as f32) / 100.0;
-    div()
-        .w_full()
+    Progress::new(id)
+        .value(percent.min(100) as f32)
+        .color(rgb(fill))
         .h(px(height))
-        .rounded_full()
-        .bg(rgb(p.track))
-        .overflow_hidden()
-        .child(div().h_full().w(relative(frac)).bg(rgb(fill)))
 }
 
 fn kv_row(label: &'static str, value: impl Into<SharedString>, p: &Palette) -> Div {
@@ -176,10 +172,16 @@ pub(super) fn page_frame(
                         .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .child(div().text_base().font_semibold().child(title))
+                        .gap(px(2.0))
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(18.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
                                 .text_color(rgb(p.muted))
                                 .child(subtitle.into()),
                         ),
@@ -767,12 +769,7 @@ impl MainView {
                     .gap_2()
                     .w_full()
                     .min_w_0()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.dir).small()),
-                    )
+                    .child(div().flex_1().min_w_0().child(field_input(&self.dir, dark)))
                     .children((real && cfg!(target_os = "windows")).then(|| {
                         btn("cr-dir-pick", "浏览...", false, dark, cx, |s, _w, cx| {
                             let initial = s.dir.read(cx).value().to_string();
@@ -813,7 +810,7 @@ impl MainView {
                     div()
                         .w_full()
                         .min_w_0()
-                        .child(Input::new(&self.link).small()),
+                        .child(field_input(&self.link, dark)),
                 )
                 .child(link_actions)
                 .into_any_element(),
@@ -1006,7 +1003,13 @@ impl MainView {
                         .child(div().text_color(rgb(p.muted)).child("当前进度"))
                         .child(div().font_semibold().child(format!("{}%", item.percent))),
                 )
-                .child(progress_bar(&p, item.percent, item.status, 8.0))
+                .child(progress_bar(
+                    ("flow-det-prog", idx),
+                    &p,
+                    item.percent,
+                    item.status,
+                    8.0,
+                ))
                 .children(
                     real.then(|| self.stats(idx))
                         .filter(|s| !s.is_empty())
@@ -1395,7 +1398,13 @@ impl MainView {
                             format!("{} · {} 线程分段", status_label(item.status), self.segments)
                         })),
                 )
-                .child(progress_bar(&p, item.percent, item.status, 12.0))
+                .child(progress_bar(
+                    ("flow-run-prog", idx),
+                    &p,
+                    item.percent,
+                    item.status,
+                    12.0,
+                ))
                 .child(div().text_xs().text_color(rgb(p.muted)).child(if real {
                     self.stats(idx)
                 } else {
@@ -1495,7 +1504,7 @@ impl MainView {
                             .filter(|s| !s.is_empty())
                             .map(|s| kv_row("完成信息", s, &p)),
                     )
-                    .child(progress_bar(&p, 100, 4, 8.0))
+                    .child(progress_bar(("flow-done-prog", i), &p, 100, 4, 8.0))
                     .child(
                         div()
                             .flex()

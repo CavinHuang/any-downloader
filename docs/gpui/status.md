@@ -10,7 +10,7 @@
 |D03|Windows 独立预览接入 dl-engine|本地 HTTP 闭环通过，积压与异常退出待补测|U03 七张截图初检通过|
 |D04–05|全功能接入已交付（高级操作/嗅探/HLS/确认流）|C04–05 本地集成 28 项通过，异常强杀与媒体合并全集待补测|U04–05 静态复核无硬性阻断，动态/IME/多 DPI 待补|
 |D06–07|设置持久化/诊断/扩展 HTTP 桥接与桌面集成已交付|本地协议/隔离/注册表未污染已核，跨平台与无闪窗待补|U06 静态复核无硬性阻断，U07 托盘与重连待实测|
-|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（含独立确认/进度弹窗、全面 UI/UX 精修、浮岛化详情面板、平滑矢量速率曲线、隔离 Tauri 对比与 [检查表](release-checklist.md)）|C08–09 Windows 本地全检通过（`native-ui` 45 / 工作区 201）；跨平台 CI 与正式签名待执行|U08–09 独立弹窗及全面 UI/UX 精修复核全部通过（4/4）；跨 DPI/IME/macOS/Linux 待测|
+|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（全面迁移至 `gpui-kit = "=1.2.0"` 组件/壳层/动效体系，保留独立确认/进度弹窗、浮岛化详情面板、平滑矢量速率曲线、隔离 Tauri 对比与 [检查表](release-checklist.md)）|C08–09 Windows 本地全检通过（`native-ui` 45 / 工作区 201）；跨平台 CI 与正式签名待执行|U08–09 全面 `gpui-kit` 迁移独立 UI 复核 **20/20 通过**（0 阻断）；跨 DPI/IME/macOS/Linux 待测|
 
 ## C00 · Codex 独立复核
 
@@ -185,3 +185,24 @@ Antigravity 两条开发线并行交付，Codex 复审后集成。Windows 标题
   - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
   - `.smoke/Anything-GPUI-full-windows-x64.zip`（`14,759,363` bytes）：SHA256 `D34098F03325E96D586EA20C26DCDD0B4B8D8DFDFA30750D8030CD298AFE0DEA`
   - `.smoke/Anything-GPUI-full-screenshots.zip`（20 张 PNG，`1,223,556` bytes）：SHA256 `2738EE5466A2DF6749A35643957634FD7C85B67B955DA771210C90D8773A16A9`
+
+## 2026-12-31 · 全面迁移至 `gpui-kit = "=1.2.0"`（组件、壳层、图标与动效）
+
+在 `feature/gpui-0.9` 上将 `native-ui` 全面切换至 `gpui-kit = "=1.2.0"` 官方 `base` / `component` 组件、壳层与动效体系（未修改 `native-ui/Cargo.toml`、`crates/dl-*`、`src-tauri/*`），未推送，未改动 `main` / 正式版 `v0.8.3`。
+
+- **壳层、组件与主题重构（13 个源码文件）**：
+  - `native-ui/src/main.rs`：引入完整 `gpui-kit` 组件导入与 `UI_FONT`（`Microsoft YaHei UI`）/ `MONO_FONT`（`Consolas`）；资源注册切换为 `gpui_kit::assets::AllAssets`（修复部分 Lucide 图标空白）；主窗口与两类独立弹窗均以 `TitleBar::window_options()` 创建并由 `Root` 托管。
+  - `native-ui/src/shell.rs`：`apply_app_theme` 在 `Theme::change` 后通过 `Theme::update` 同步完整深浅双主题品牌色令牌；统一封装 `field_input` / `field_input_compact` / `field_input_disabled`（`32px`/`30px` 高度、`cleanable(true)`、`13px`/`12.5px` 垂直居中）；替换手写按钮与右键浮层为官方 `Button` / `btn_icon` / `toast`；主壳层切换为 `TitleBar`（折叠按钮 + Logo + `Tag` + `Kbd` + 主题按钮）、可动画折叠 `Sidebar`（`Ctrl+B`、`SidebarMenu`/`SidebarFooter` + `Switch`）、`EffectTransition` 页面切换动画（基准模式自动跳过）与底部 `StatusBar`。
+  - `native-ui/src/list.rs`、`flows.rs`、`ops.rs`、`live.rs`、`tools.rs`：`Checkbox`（支持 `indeterminate` 与 `Shift` 多选）、`Progress`、`Empty`、`Separator`、`TabBar::segmented()`（优先级）、原生 `.context_menu(...)` + `PopupMenuItem`（带 Lucide 图标、分隔线与危险项）；右侧浮岛化详情面板挂载 `EffectTransition` 滑入/淡入动效；状态标签改为柔和着色的 `Tag::color(ColorName::...)`。
+  - `native-ui/src/prefs.rs`、`desktop.rs`、`capture.rs`、`net.rs`、`bridge.rs`：`TabBar::segmented()`（5 个设置页签、代理模式、冲突策略）、`Switch` 开关、`Alert` 警告/信息/错误条、按钮 `.loading()` 与 Lucide 图标、`MONO_FONT` 数值/地址/令牌显示。
+  - `native-ui/src/popups.rs`：`ConfirmPopup`（`600×520`）与 `ProgressPopup`（`640×590`）均接入 `Root` + `TitleBar` + `field_input` + `TabBar::segmented()` + `Progress::large()` + `Alert` + `EffectTransition` + `Tag::color(...)`；平滑三次贝塞尔速率曲线增加 `pad_x = 10.0` 右侧光晕留白。
+- **自动化验证与独立 UI 复核**：
+  - `native-ui`：`cargo +1.100.1 fmt --check`、`rustfmt +1.100.1 --edition 2024 --check src/shell.rs`、`cargo +1.100.1 clippy --release --locked --all-targets -- -D warnings` 全部零警告通过；测试 **45 passed, 0 failed**。
+  - 三个 Windows QA 脚本（`.smoke/d04/capture.py`、`qa_dynamic.py`、`qa_popups.py`）已同步新 `TitleBar`/`Sidebar`/`TabBar` 坐标及实心按钮矩形匹配，全部退出码 `0`：`demo.bin` 与 `popup-demo.bin` 逐字节校验一致，弹窗流程中主窗全程保持最小化（**58%** 平滑速率曲线截图），双实例锁（GUI 提示 + CLI 退出码 `2`）、`max_concurrent=2` 持久化与 SQLite `integrity_check == ok` 均通过，无 `AnythingGPUIpreview` 注册表残留，所有启动日志干净。
+  - 独立只读 UI 复核（`47f954a6-79f8-40b9-92ea-c6ada1e7d5af`，未读取源码）逐张审阅全部 20 张 `.smoke/d04/*.png`（`01`–`20`）：结论 **`PASS（20/20 通过，0 阻断项）`**；记录不阻断发布的轻微建议项（`代理模式` 内联分段条拉满宽度、窄视口/弹窗长路径紧贴清除 `×`、双实例可考虑顶部 `Alert`、浅色侧栏底关态 `Switch` 对比度、`全局限速` 输入宽度、`停止桥接` 语义图标、`860×540` 可滚动列表滚动条提示），留待后续微调。
+- **更新后产物与校验和**：
+  - `E:\cargo-target\release\anything-native-preview.exe`（`44,310,016` bytes）：SHA256 `4998B06712AA193D2223ED596DE302D36CA690DC41A79DB1319FA359F6F0D98E`
+  - `.smoke/dist/Anything-GPUI-v0.9.0-preview.1-windows-x64.zip`（`16,304,043` bytes）：SHA256 `76F2F6B755326CBBD2E88A4B42BF71CE8ECD0A555A5CD335BFA9CB12BBC6256E`
+  - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
+  - `.smoke/Anything-GPUI-full-windows-x64.zip`（`16,304,043` bytes）：SHA256 `76F2F6B755326CBBD2E88A4B42BF71CE8ECD0A555A5CD335BFA9CB12BBC6256E`
+  - `.smoke/Anything-GPUI-full-screenshots.zip`（20 张 PNG，`1,364,585` bytes）：SHA256 `7659D4EBCA5FE606155FC4DFD426210FDA5A570A0F9141735C2FFAC9AAEED1BC`

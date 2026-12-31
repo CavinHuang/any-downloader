@@ -2,13 +2,18 @@ const STATUS: [&str; 7] = ["全部", "进行中", "排队", "暂停", "完成", 
 
 #[derive(Clone, Copy)]
 struct Palette {
-    brand: u32,
     bg: u32,
     card: u32,
     header: u32,
     border: u32,
+    input_bg: u32,
+    input_border: u32,
+    input_disabled_bg: u32,
+    focus_ring: u32,
     fg: u32,
+    secondary: u32,
     muted: u32,
+    placeholder: u32,
     track: u32,
     active_bar: u32,
     done_bar: u32,
@@ -22,13 +27,18 @@ impl Palette {
     fn of(dark: bool) -> Self {
         if dark {
             Self {
-                brand: 0x0f223d,
-                bg: 0x0f141d,
-                card: 0x161d29,
-                header: 0x121822,
-                border: 0x263143,
-                fg: 0xe6edf6,
-                muted: 0x9aa8bf,
+                bg: 0x0d131d,
+                card: 0x151c28,
+                header: 0x111824,
+                border: 0x253247,
+                input_bg: 0x0e1522,
+                input_border: 0x334460,
+                input_disabled_bg: 0x1a2333,
+                focus_ring: 0x3b82f6,
+                fg: 0xe8eef8,
+                secondary: 0xcbd5e1,
+                muted: 0x8ea1bd,
+                placeholder: 0x64748b,
                 track: 0x243044,
                 active_bar: 0x3b82f6,
                 done_bar: 0x22c55e,
@@ -39,23 +49,230 @@ impl Palette {
             }
         } else {
             Self {
-                brand: 0x0f223d,
-                bg: 0xf5f7fa,
+                bg: 0xf4f6fa,
                 card: 0xffffff,
-                header: 0xf0f3f8,
-                border: 0xdce3ed,
-                fg: 0x162030,
+                header: 0xf8fafc,
+                border: 0xe2e8f0,
+                input_bg: 0xffffff,
+                input_border: 0xcbd5e1,
+                input_disabled_bg: 0xf1f5f9,
+                focus_ring: 0x2563eb,
+                fg: 0x0f172a,
+                secondary: 0x334155,
                 muted: 0x64748b,
+                placeholder: 0x94a3b8,
                 track: 0xe2e8f0,
                 active_bar: 0x2563eb,
                 done_bar: 0x16a34a,
                 idle_bar: 0x94a3b8,
                 active_badge: (0xdbeafe, 0x1d4ed8),
                 done_badge: (0xdcfce7, 0x15803d),
-                idle_badge: (0xeef2f6, 0x475569),
+                idle_badge: (0xf1f5f9, 0x475569),
             }
         }
     }
+}
+
+fn apply_app_theme(dark: bool, window: Option<&mut Window>, cx: &mut App) {
+    let mode = if dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    let p = Palette::of(dark);
+    if let Some(w) = window.as_deref() {
+        sync_titlebar_theme(w, dark);
+    }
+    Theme::change(mode, window, cx);
+    Theme::update(cx, |theme| {
+        theme.font_family = UI_FONT.into();
+        theme.mono_font_family = MONO_FONT.into();
+        theme.font_size = px(13.0);
+        theme.mono_font_size = px(12.0);
+        theme.radius = px(7.0);
+        theme.radius_lg = px(12.0);
+        theme.focus_ring = true;
+
+        let c = &mut theme.colors;
+        c.background = Hsla::from(rgb(p.input_bg));
+        c.foreground = Hsla::from(rgb(p.fg));
+        c.border = Hsla::from(rgb(p.border));
+        c.input = Hsla::from(rgb(p.input_border));
+        c.muted_foreground = Hsla::from(rgb(p.placeholder));
+        c.ring = Hsla::from(rgb(p.focus_ring));
+        c.caret = Hsla::from(rgb(p.active_bar));
+        c.selection = Hsla::from(rgba((p.active_bar << 8) | if dark { 0x44 } else { 0x2c }));
+        c.progress_bar = Hsla::from(rgb(p.active_bar));
+        c.popover = Hsla::from(rgb(p.card));
+        c.popover_foreground = Hsla::from(rgb(p.fg));
+        c.group_box = Hsla::from(rgb(p.card));
+        c.group_box_foreground = Hsla::from(rgb(p.fg));
+
+        if dark {
+            c.muted = Hsla::from(rgb(0x161f30));
+            c.primary = Hsla::from(rgb(0x3b82f6));
+            c.primary_hover = Hsla::from(rgb(0x2563eb));
+            c.primary_active = Hsla::from(rgb(0x1d4ed8));
+            c.primary_foreground = Hsla::from(rgb(0xffffff));
+            c.button_primary = Hsla::from(rgb(0x3b82f6));
+            c.button_primary_hover = Hsla::from(rgb(0x2563eb));
+            c.button_primary_active = Hsla::from(rgb(0x1d4ed8));
+            c.button_primary_foreground = Hsla::from(rgb(0xffffff));
+            c.button = Hsla::from(rgb(0x151c28));
+            c.button_hover = Hsla::from(rgb(0x1e293b));
+            c.button_active = Hsla::from(rgb(0x253247));
+            c.button_foreground = Hsla::from(rgb(0xe8eef8));
+            c.secondary = Hsla::from(rgb(0x1b2436));
+            c.secondary_hover = Hsla::from(rgb(0x253247));
+            c.secondary_active = Hsla::from(rgb(0x334460));
+            c.secondary_foreground = Hsla::from(rgb(0xe8eef8));
+            c.accent = Hsla::from(rgb(0x1e293b));
+            c.accent_foreground = Hsla::from(rgb(0xe8eef8));
+            c.danger = Hsla::from(rgb(0xef4444));
+            c.danger_hover = Hsla::from(rgb(0xdc2626));
+            c.danger_active = Hsla::from(rgb(0xb91c1c));
+            c.danger_foreground = Hsla::from(rgb(0xffffff));
+            c.button_danger = Hsla::from(rgb(0xef4444));
+            c.button_danger_hover = Hsla::from(rgb(0xdc2626));
+            c.button_danger_active = Hsla::from(rgb(0xb91c1c));
+            c.button_danger_foreground = Hsla::from(rgb(0xffffff));
+            c.success = Hsla::from(rgb(0x22c55e));
+            c.success_foreground = Hsla::from(rgb(0xffffff));
+            c.warning = Hsla::from(rgb(0xf59e0b));
+            c.warning_foreground = Hsla::from(rgb(0x0f172a));
+            c.info = Hsla::from(rgb(0x3b82f6));
+            c.info_foreground = Hsla::from(rgb(0xffffff));
+            c.title_bar = Hsla::from(rgb(0x111824));
+            c.title_bar_border = Hsla::from(rgb(0x253247));
+            c.status_bar = Hsla::from(rgb(0x111824));
+            c.status_bar_border = Hsla::from(rgb(0x253247));
+            c.sidebar = Hsla::from(rgb(0x0b1424));
+            c.sidebar_foreground = Hsla::from(rgb(0xcbd7e8));
+            c.sidebar_border = Hsla::from(rgb(0x1b2b44));
+            c.sidebar_accent = Hsla::from(rgb(0x192d4d));
+            c.sidebar_accent_foreground = Hsla::from(rgb(0xffffff));
+            c.sidebar_primary = Hsla::from(rgb(0x3b82f6));
+            c.sidebar_primary_foreground = Hsla::from(rgb(0xffffff));
+            c.tab_bar_segmented = Hsla::from(rgb(0x111824));
+            c.tab_active = Hsla::from(rgb(0x1e293b));
+            c.tab_active_foreground = Hsla::from(rgb(0xe8eef8));
+            c.tab_foreground = Hsla::from(rgb(0x8ea1bd));
+            c.switch = Hsla::from(rgb(0x334460));
+            c.switch_thumb = Hsla::from(rgb(0xe8eef8));
+        } else {
+            c.muted = Hsla::from(rgb(0xeef2f6));
+            c.primary = Hsla::from(rgb(0x2563eb));
+            c.primary_hover = Hsla::from(rgb(0x1d4ed8));
+            c.primary_active = Hsla::from(rgb(0x1e40af));
+            c.primary_foreground = Hsla::from(rgb(0xffffff));
+            c.button_primary = Hsla::from(rgb(0x2563eb));
+            c.button_primary_hover = Hsla::from(rgb(0x1d4ed8));
+            c.button_primary_active = Hsla::from(rgb(0x1e40af));
+            c.button_primary_foreground = Hsla::from(rgb(0xffffff));
+            c.button = Hsla::from(rgb(0xffffff));
+            c.button_hover = Hsla::from(rgb(0xf1f5f9));
+            c.button_active = Hsla::from(rgb(0xe2e8f0));
+            c.button_foreground = Hsla::from(rgb(0x0f172a));
+            c.secondary = Hsla::from(rgb(0xf1f5f9));
+            c.secondary_hover = Hsla::from(rgb(0xe2e8f0));
+            c.secondary_active = Hsla::from(rgb(0xcbd5e1));
+            c.secondary_foreground = Hsla::from(rgb(0x0f172a));
+            c.accent = Hsla::from(rgb(0xeef2f7));
+            c.accent_foreground = Hsla::from(rgb(0x0f172a));
+            c.danger = Hsla::from(rgb(0xdc2626));
+            c.danger_hover = Hsla::from(rgb(0xb91c1c));
+            c.danger_active = Hsla::from(rgb(0x991b1b));
+            c.danger_foreground = Hsla::from(rgb(0xffffff));
+            c.button_danger = Hsla::from(rgb(0xdc2626));
+            c.button_danger_hover = Hsla::from(rgb(0xb91c1c));
+            c.button_danger_active = Hsla::from(rgb(0x991b1b));
+            c.button_danger_foreground = Hsla::from(rgb(0xffffff));
+            c.success = Hsla::from(rgb(0x16a34a));
+            c.success_foreground = Hsla::from(rgb(0xffffff));
+            c.warning = Hsla::from(rgb(0xd97706));
+            c.warning_foreground = Hsla::from(rgb(0xffffff));
+            c.info = Hsla::from(rgb(0x2563eb));
+            c.info_foreground = Hsla::from(rgb(0xffffff));
+            c.title_bar = Hsla::from(rgb(0xffffff));
+            c.title_bar_border = Hsla::from(rgb(0xe2e8f0));
+            c.status_bar = Hsla::from(rgb(0xf8fafc));
+            c.status_bar_border = Hsla::from(rgb(0xe2e8f0));
+            c.sidebar = Hsla::from(rgb(0x0f1f38));
+            c.sidebar_foreground = Hsla::from(rgb(0xdbe7f7));
+            c.sidebar_border = Hsla::from(rgb(0x1b3152));
+            c.sidebar_accent = Hsla::from(rgb(0x1d385c));
+            c.sidebar_accent_foreground = Hsla::from(rgb(0xffffff));
+            c.sidebar_primary = Hsla::from(rgb(0x2563eb));
+            c.sidebar_primary_foreground = Hsla::from(rgb(0xffffff));
+            c.tab_bar_segmented = Hsla::from(rgb(0xe9eef5));
+            c.tab_active = Hsla::from(rgb(0xffffff));
+            c.tab_active_foreground = Hsla::from(rgb(0x0f172a));
+            c.tab_foreground = Hsla::from(rgb(0x475569));
+            c.switch = Hsla::from(rgb(0xcbd5e1));
+            c.switch_thumb = Hsla::from(rgb(0xffffff));
+        }
+    });
+}
+
+fn field_input(state: &Entity<InputState>, dark: bool) -> Input {
+    let p = Palette::of(dark);
+    Input::new(state)
+        .cleanable(true)
+        .h(px(32.0))
+        .px(px(10.0))
+        .py(px(4.0))
+        .rounded(px(7.0))
+        .bg(rgb(p.input_bg))
+        .font_family(UI_FONT)
+        .text_size(px(13.0))
+        .line_height(px(20.0))
+        .text_color(rgb(p.fg))
+}
+
+fn field_input_compact(state: &Entity<InputState>, dark: bool) -> Input {
+    let p = Palette::of(dark);
+    Input::new(state)
+        .cleanable(true)
+        .h(px(30.0))
+        .px(px(9.0))
+        .py(px(3.0))
+        .rounded(px(6.0))
+        .bg(rgb(p.input_bg))
+        .font_family(UI_FONT)
+        .text_size(px(12.5))
+        .line_height(px(18.0))
+        .text_color(rgb(p.fg))
+}
+
+fn field_input_disabled(state: &Entity<InputState>, dark: bool) -> Input {
+    let p = Palette::of(dark);
+    Input::new(state)
+        .disabled(true)
+        .h(px(32.0))
+        .px(px(10.0))
+        .py(px(4.0))
+        .rounded(px(7.0))
+        .bg(rgb(p.input_disabled_bg))
+        .border_color(rgb(p.border))
+        .font_family(UI_FONT)
+        .text_size(px(13.0))
+        .line_height(px(20.0))
+        .text_color(rgb(p.muted))
+}
+
+fn field_label(text: impl Into<SharedString>, p: &Palette) -> Div {
+    div()
+        .text_size(px(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(p.secondary))
+        .child(text.into())
+}
+
+fn helper_text(text: impl Into<SharedString>, p: &Palette) -> Div {
+    div()
+        .text_size(px(11.5))
+        .text_color(rgb(p.muted))
+        .child(text.into())
 }
 
 #[derive(Clone)]
@@ -110,7 +327,7 @@ struct MainView {
     link: Entity<InputState>,
     dir: Entity<InputState>,
     proxy: Entity<InputState>,
-    ctx_menu: Option<(usize, Point<Pixels>)>,
+    sidebar_collapsed: bool,
     last_clicked_pos: Option<usize>,
     _enter_subs: Vec<Subscription>,
     tab: usize,
@@ -132,98 +349,60 @@ fn btn(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     primary: bool,
-    dark: bool,
+    _dark: bool,
     cx: &mut Context<MainView>,
     action: impl Fn(&mut MainView, &mut Window, &mut Context<MainView>) + 'static,
-) -> Stateful<Div> {
-    let p = Palette::of(dark);
-    let id: SharedString = id.into();
-    let label: SharedString = label.into();
-    let (bg, hover_bg, border, fg) = if primary {
-        (
-            p.active_bar,
-            if dark { 0x2563eb } else { 0x1d4ed8 },
-            p.active_bar,
-            0xffffff,
-        )
-    } else {
-        (p.card, p.header, p.border, p.fg)
-    };
-    div()
-        .id(id)
-        .h(px(30.0))
-        .px_3()
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(rgb(border))
-        .bg(rgb(bg))
-        .hover(move |s| s.bg(rgb(hover_bg)))
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(fg))
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .whitespace_nowrap()
-        .cursor_pointer()
+) -> Button {
+    let b = Button::new(ElementId::Name(id.into()))
+        .label(label)
         .on_click(cx.listener(move |this, _, window, cx| {
             action(this, window, cx);
             cx.notify();
-        }))
-        .child(label)
+        }));
+    if primary { b.primary() } else { b }
+}
+
+fn btn_icon(
+    id: impl Into<SharedString>,
+    icon: LucideIcon,
+    label: impl Into<SharedString>,
+    primary: bool,
+    cx: &mut Context<MainView>,
+    action: impl Fn(&mut MainView, &mut Window, &mut Context<MainView>) + 'static,
+) -> Button {
+    btn(id, label, primary, false, cx, action).icon(icon)
 }
 
 fn btn_danger(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     filled: bool,
-    dark: bool,
+    _dark: bool,
     cx: &mut Context<MainView>,
     action: impl Fn(&mut MainView, &mut Window, &mut Context<MainView>) + 'static,
-) -> Stateful<Div> {
-    let p = Palette::of(dark);
-    let (bg, hover_bg, border, fg) = if filled {
-        (0xdc2626, 0xb91c1c, 0xdc2626, 0xffffff)
-    } else if dark {
-        (p.card, 0x3b1d23, 0x7f1d1d, 0xfca5a5)
-    } else {
-        (p.card, 0xfef2f2, 0xfca5a5, 0xb91c1c)
-    };
-    div()
-        .id(id.into())
-        .h(px(30.0))
-        .px_3()
-        .rounded(px(6.0))
-        .border_1()
-        .border_color(rgb(border))
-        .bg(rgb(bg))
-        .hover(move |s| s.bg(rgb(hover_bg)))
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(fg))
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .whitespace_nowrap()
-        .cursor_pointer()
+) -> Button {
+    let b = Button::new(ElementId::Name(id.into()))
+        .label(label)
+        .danger()
         .on_click(cx.listener(move |this, _, window, cx| {
             action(this, window, cx);
             cx.notify();
-        }))
-        .child(label.into())
+        }));
+    if filled { b } else { b.outline() }
+}
+
+fn toast(msg: impl Into<SharedString>, warn: bool, window: &mut Window, cx: &mut App) {
+    let note = if warn {
+        Notification::warning(msg)
+    } else {
+        Notification::success(msg)
+    };
+    window.push_notification(note, cx);
 }
 
 impl MainView {
     fn new(cfg: Config, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mode = if cfg.dark {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
-        };
-        Theme::change(mode, Some(window), cx);
-        sync_titlebar_theme(window, cfg.dark);
+        apply_app_theme(cfg.dark, Some(window), cx);
 
         let hosts = [
             "cdn.anything.local/releases",
@@ -290,7 +469,7 @@ impl MainView {
 
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索任务名称或链接..."));
         let quick_link = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("粘贴 HTTP/HTTPS 链接，按回车立即下载...")
+            InputState::new(window, cx).placeholder("粘贴 HTTP/HTTPS 链接，按回车立即下载")
         });
         let link = cx.new(|cx| {
             InputState::new(window, cx).placeholder(if cfg.demo {
@@ -349,6 +528,9 @@ impl MainView {
             if ctrl && k.key.eq_ignore_ascii_case("n") {
                 this.go(1);
                 cx.notify();
+            } else if ctrl && k.key.eq_ignore_ascii_case("b") {
+                this.sidebar_collapsed = !this.sidebar_collapsed;
+                cx.notify();
             } else if ctrl && k.key.eq_ignore_ascii_case("k") {
                 if this.page != 0 {
                     this.go(0);
@@ -362,9 +544,7 @@ impl MainView {
                 this.quick_link.read(cx).focus_handle(cx).focus(_window, cx);
                 cx.notify();
             } else if k.key == "escape" {
-                if this.ctx_menu.take().is_some() {
-                    cx.notify();
-                } else if this.confirm.is_some() {
+                if this.confirm.is_some() {
                     this.confirm = None;
                 } else if this.page != 0 {
                     this.go(0);
@@ -445,7 +625,7 @@ impl MainView {
             link,
             dir,
             proxy,
-            ctx_menu: None,
+            sidebar_collapsed: false,
             last_clicked_pos: None,
             _enter_subs,
             tab: 0,
@@ -510,7 +690,6 @@ impl MainView {
         self.page = page;
         self.notice.clear();
         self.confirm = None;
-        self.ctx_menu = None;
     }
 
     fn save_setting_kv(&mut self, key: &'static str, val: String) {
@@ -814,13 +993,7 @@ impl MainView {
 
     fn set_dark(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.dark = dark;
-        let mode = if dark {
-            ThemeMode::Dark
-        } else {
-            ThemeMode::Light
-        };
-        Theme::change(mode, Some(window), cx);
-        sync_titlebar_theme(window, dark);
+        apply_app_theme(dark, Some(window), cx);
         self.popups.sync_theme(dark, cx);
         self.save_setting_kv("gpui_dark", if dark { "on" } else { "off" }.to_string());
         cx.notify();
@@ -936,9 +1109,6 @@ impl Render for MainView {
             }
             self.bench = Some(b);
         }
-        let compact = _window.viewport_size().height < px(620.0);
-        let tight = _window.viewport_size().height < px(470.0);
-        let nav_hint = _window.viewport_size().height < px(370.0);
         let wide = _window.viewport_size().width >= px(1000.0);
         let content = match self.page {
             3 if self.service.is_some() => self.live_sniff(cx),
@@ -963,307 +1133,25 @@ impl Render for MainView {
         let filter = self.filter;
         let notice = self.notice.clone();
         let counts = self.counts;
+        let collapsed = self.sidebar_collapsed;
+        let view = cx.entity().downgrade();
+        let filter_icons = [
+            LucideIcon::Inbox,
+            LucideIcon::Download,
+            LucideIcon::Clock,
+            LucideIcon::CirclePause,
+            LucideIcon::CircleCheck,
+            LucideIcon::CircleAlert,
+            LucideIcon::Ban,
+        ];
         let tools = [
-            (3usize, "资源嗅探"),
-            (4, "网络诊断"),
-            (5, "下载设置"),
-            (6, "浏览器扩展"),
-        ];
-        let dot_colors = [
-            0x60a5fa, 0x3b82f6, 0x94a3b8, 0xf59e0b, 0x22c55e, 0xef4444, 0x64748b,
+            (3usize, "资源嗅探", LucideIcon::Radar),
+            (4, "网络诊断", LucideIcon::Activity),
+            (5, "下载设置", LucideIcon::Settings),
+            (6, "浏览器扩展", LucideIcon::Puzzle),
         ];
 
-        let brand = div()
-            .id("brand-home")
-            .px_3()
-            .when(tight, |el| el.py(px(6.0)))
-            .when(!tight, |el| el.pt_3().pb_2())
-            .flex()
-            .items_center()
-            .gap_2()
-            .flex_shrink_0()
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.filter = 0;
-                this.refresh();
-                this.go(0);
-                cx.notify();
-            }))
-            .child(
-                img(brand_logo())
-                    .w(px(if tight { 24.0 } else { 28.0 }))
-                    .h(px(if tight { 24.0 } else { 28.0 }))
-                    .rounded(px(7.0))
-                    .flex_shrink_0(),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xffffff))
-                            .child("Anything"),
-                    )
-                    .when(!tight, |el| {
-                        el.child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(rgb(0x8ba3c7))
-                                .child("桌面下载工作台"),
-                        )
-                    }),
-            );
-
-        let new_btn = div()
-            .px_3()
-            .pb(px(if tight { 6.0 } else { 12.0 }))
-            .flex_shrink_0()
-            .child(
-                div()
-                    .id("nav-new")
-                    .h(px(if tight { 26.0 } else { 34.0 }))
-                    .px_3()
-                    .rounded(px(7.0))
-                    .bg(rgb(if page == 1 { 0x3b82f6 } else { 0x2563eb }))
-                    .hover(|s| s.bg(rgb(0x3b82f6)))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.go(1);
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xffffff))
-                            .child("+ 新建下载"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.0))
-                            .text_color(rgb(0xbfdbfe))
-                            .child("Ctrl+N"),
-                    ),
-            );
-
-        let nav = div()
-            .id("side-nav")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px_2()
-            .pb_2()
-            .flex()
-            .flex_col()
-            .gap(px(if compact { 0.0 } else { 2.0 }))
-            .child(
-                div()
-                    .px_2()
-                    .py(px(if tight { 2.0 } else { 4.0 }))
-                    .text_size(px(if tight { 10.0 } else { 11.0 }))
-                    .text_color(rgb(0x9eb4d4))
-                    .flex_shrink_0()
-                    .child("任务筛选"),
-            )
-            .children((0..7usize).map(|idx| {
-                let active = page == 0 && filter == idx;
-                div()
-                    .id(("nav-filter", idx))
-                    .h(px(if tight {
-                        20.0
-                    } else if compact {
-                        24.0
-                    } else {
-                        30.0
-                    }))
-                    .px_2()
-                    .rounded(px(6.0))
-                    .bg(rgb(if active { 0x1d385c } else { p.brand }))
-                    .hover(move |s| s.bg(rgb(if active { 0x1d385c } else { 0x162e4d })))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .flex_shrink_0()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.filter = idx;
-                        this.detail = None;
-                        this.refresh();
-                        this.go(0);
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .w(px(6.0))
-                                    .h(px(6.0))
-                                    .rounded_full()
-                                    .bg(rgb(dot_colors[idx])),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(if active {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(rgb(if active { 0xffffff } else { 0xcbd7e8 }))
-                                    .child(STATUS[idx]),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .px(px(6.0))
-                            .py(px(1.0))
-                            .rounded(px(8.0))
-                            .bg(rgb(if active { 0x2563eb } else { 0x162b48 }))
-                            .text_size(px(11.0))
-                            .text_color(rgb(if active { 0xffffff } else { 0x9bb0cc }))
-                            .child(counts[idx].to_string()),
-                    )
-            }))
-            .child(
-                div()
-                    .px_2()
-                    .pt(px(if tight { 4.0 } else { 12.0 }))
-                    .pb(px(if tight { 2.0 } else { 4.0 }))
-                    .text_size(px(if tight { 10.0 } else { 11.0 }))
-                    .text_color(rgb(0x9eb4d4))
-                    .flex_shrink_0()
-                    .child("工具与设置"),
-            )
-            .children(tools.into_iter().map(|(pg, label)| {
-                let active = page == pg;
-                div()
-                    .id(("nav-tool", pg))
-                    .h(px(if tight {
-                        20.0
-                    } else if compact {
-                        24.0
-                    } else {
-                        30.0
-                    }))
-                    .px_2()
-                    .rounded(px(6.0))
-                    .bg(rgb(if active { 0x1d385c } else { p.brand }))
-                    .hover(move |s| s.bg(rgb(if active { 0x1d385c } else { 0x162e4d })))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .flex_shrink_0()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.go(pg);
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(if active {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(rgb(if active { 0xffffff } else { 0xcbd7e8 }))
-                            .child(label),
-                    )
-                    .when(active, |el| {
-                        el.child(div().w(px(5.0)).h(px(5.0)).rounded_full().bg(rgb(0x60a5fa)))
-                    })
-            }));
-
-        let theme_bar =
-            div()
-                .px_2()
-                .py(px(if tight { 5.0 } else { 8.0 }))
-                .border_t_1()
-                .border_color(rgb(0x1b3354))
-                .flex_shrink_0()
-                .child(
-                    div()
-                        .id("nav-theme")
-                        .h(px(if tight { 26.0 } else { 30.0 }))
-                        .px_2()
-                        .rounded(px(6.0))
-                        .bg(rgb(0x162b48))
-                        .hover(|s| s.bg(rgb(0x1e385c)))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.set_dark(!this.dark, window, cx)
-                        }))
-                        .child(div().text_xs().text_color(rgb(0xdbe7f7)).child("外观主题"))
-                        .child(
-                            div()
-                                .px(px(6.0))
-                                .py(px(1.0))
-                                .rounded(px(4.0))
-                                .bg(rgb(0x2563eb))
-                                .text_size(px(10.0))
-                                .text_color(rgb(0xffffff))
-                                .child(if dark {
-                                    "深色 · 切换"
-                                } else {
-                                    "浅色 · 切换"
-                                }),
-                        ),
-                );
-
-        let sidebar = div()
-            .w(px(174.0))
-            .h_full()
-            .flex_shrink_0()
-            .bg(rgb(p.brand))
-            .border_r_1()
-            .border_color(rgb(if dark { 0x1b2c47 } else { 0x0b1a30 }))
-            .flex()
-            .flex_col()
-            .child(brand)
-            .child(new_btn)
-            .child(nav)
-            .when(nav_hint, |el| {
-                el.child(
-                    div()
-                        .px_3()
-                        .py(px(2.0))
-                        .bg(rgb(0x0b1a30))
-                        .border_t_1()
-                        .border_color(rgb(0x1b3354))
-                        .text_size(px(10.0))
-                        .text_color(rgb(0x8ba3c7))
-                        .flex_shrink_0()
-                        .child("↕ 滚动查看更多导航"),
-                )
-            })
-            .child(theme_bar);
-
-        let has_notice = !notice.is_empty();
-        let warn_notice = has_notice && is_warning_notice(&notice);
-        let status_bar = div()
-            .h(px(32.0))
-            .px_3()
-            .flex_shrink_0()
-            .bg(rgb(p.header))
-            .border_t_1()
-            .border_color(rgb(p.border))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
+        let title_bar = TitleBar::new()
             .child(
                 div()
                     .flex_1()
@@ -1272,84 +1160,297 @@ impl Render for MainView {
                     .items_center()
                     .gap_2()
                     .child(
-                        div()
-                            .w(px(6.0))
-                            .h(px(6.0))
-                            .rounded_full()
-                            .flex_shrink_0()
-                            .bg(rgb(if warn_notice {
-                                0xf59e0b
-                            } else if has_notice {
-                                p.active_bar
-                            } else {
-                                p.done_bar
+                        SidebarToggleButton::new()
+                            .collapsed(collapsed)
+                            .accessibility_label("折叠/展开侧边栏")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sidebar_collapsed = !this.sidebar_collapsed;
+                                cx.notify();
                             })),
                     )
                     .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_xs()
-                            .text_color(rgb(if has_notice { p.fg } else { p.muted }))
-                            .child(if has_notice {
-                                notice
-                            } else if self.service.is_some() {
-                                let bps = self.records.iter().map(|r| r.bps).sum();
-                                format!("下载总速 {}/s · 独立预览库", Self::fmt_bytes(bps))
-                            } else {
-                                "本地演示 · 不会实际下载".to_string()
-                            }),
+                        img(brand_logo())
+                            .w(px(18.0))
+                            .h(px(18.0))
+                            .rounded(px(4.0))
+                            .flex_shrink_0(),
                     )
-                    .when(has_notice, |el| {
-                        el.child(
-                            div()
-                                .id("clear-notice")
-                                .px_2()
-                                .py(px(2.0))
-                                .rounded(px(4.0))
-                                .border_1()
-                                .border_color(rgb(p.border))
-                                .bg(rgb(p.card))
-                                .hover(move |s| s.bg(rgb(p.bg)))
-                                .text_size(px(11.0))
-                                .text_color(rgb(p.muted))
-                                .flex_shrink_0()
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.notice.clear();
-                                    cx.notify();
-                                }))
-                                .child("清除"),
-                        )
-                    }),
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.fg))
+                            .whitespace_nowrap()
+                            .child("Anything Downloader"),
+                    )
+                    .child(Tag::secondary().xsmall().child(if self.service.is_some() {
+                        "v0.9 预览"
+                    } else {
+                        "演示模式"
+                    })),
             )
             .child(
                 div()
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .text_xs()
-                    .text_color(rgb(p.muted))
-                    .child(format!("进行中 {} · 共 {} 项", counts[1], counts[0])),
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .pr_1()
+                    .child(Kbd::label("Ctrl+N"))
+                    .child(
+                        Button::new("title-theme")
+                            .ghost()
+                            .small()
+                            .icon(if dark {
+                                LucideIcon::Sun
+                            } else {
+                                LucideIcon::Moon
+                            })
+                            .tooltip(if dark {
+                                "切换浅色主题"
+                            } else {
+                                "切换深色主题"
+                            })
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.set_dark(!this.dark, w, cx);
+                            })),
+                    ),
             );
 
-        let ctx_overlay = self.render_ctx_menu(_window, &p, cx);
+        let side_header = if collapsed {
+            div().w_full().flex().justify_center().child(
+                Button::new("nav-new")
+                    .primary()
+                    .small()
+                    .icon(LucideIcon::Plus)
+                    .tooltip("新建下载 (Ctrl+N)")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.go(1);
+                        cx.notify();
+                    })),
+            )
+        } else {
+            div().w_full().child(
+                Button::new("nav-new")
+                    .primary()
+                    .w_full()
+                    .icon(LucideIcon::Plus)
+                    .label("新建下载")
+                    .tooltip("新建下载 (Ctrl+N)")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.go(1);
+                        cx.notify();
+                    })),
+            )
+        };
+
+        let filter_menu = SidebarMenu::new().children((0..7usize).map(|idx| {
+            let active = page == 0 && filter == idx;
+            let count = counts[idx];
+            let weak = view.clone();
+            SidebarMenuItem::new(STATUS[idx])
+                .id(("nav-filter", idx))
+                .icon(Icon::new(filter_icons[idx]).small())
+                .active(active)
+                .suffix(move |_, _| {
+                    div()
+                        .px(px(6.0))
+                        .py(px(1.0))
+                        .rounded(px(8.0))
+                        .bg(rgb(if active { 0x2563eb } else { 0x162b48 }))
+                        .font_family(MONO_FONT)
+                        .text_size(px(11.0))
+                        .text_color(rgb(if active { 0xffffff } else { 0x9bb0cc }))
+                        .child(count.to_string())
+                })
+                .on_click(move |_, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.filter = idx;
+                        this.detail = None;
+                        this.refresh();
+                        this.go(0);
+                        cx.notify();
+                    });
+                })
+        }));
+
+        let tool_menu = SidebarMenu::new().children(tools.into_iter().map(|(pg, label, ic)| {
+            let active = page == pg;
+            let weak = view.clone();
+            SidebarMenuItem::new(label)
+                .id(("nav-tool", pg))
+                .icon(Icon::new(ic).small())
+                .active(active)
+                .on_click(move |_, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.go(pg);
+                        cx.notify();
+                    });
+                })
+        }));
+
+        let side_footer = if collapsed {
+            SidebarFooter::new().child(
+                div().w_full().flex().justify_center().child(
+                    Button::new("nav-theme-icon")
+                        .ghost()
+                        .small()
+                        .icon(if dark {
+                            LucideIcon::Sun
+                        } else {
+                            LucideIcon::Moon
+                        })
+                        .tooltip(if dark { "切换浅色" } else { "切换深色" })
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.set_dark(!this.dark, w, cx);
+                        })),
+                ),
+            )
+        } else {
+            SidebarFooter::new().child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_size(px(12.0))
+                            .text_color(rgb(0xdbe7f7))
+                            .child(
+                                Icon::new(if dark {
+                                    LucideIcon::Moon
+                                } else {
+                                    LucideIcon::Sun
+                                })
+                                .small(),
+                            )
+                            .child("深色主题"),
+                    )
+                    .child(
+                        Switch::new("nav-theme-switch")
+                            .small()
+                            .checked(dark)
+                            .on_change(cx.listener(|this, checked: &bool, w, cx| {
+                                this.set_dark(*checked, w, cx);
+                            })),
+                    ),
+            )
+        };
+
+        let sidebar = Sidebar::new("app-sidebar")
+            .w(px(208.0))
+            .collapsible(SidebarCollapsible::Icon)
+            .collapsed(collapsed)
+            .header(side_header)
+            .child(SidebarGroup::new("任务筛选").child(filter_menu))
+            .child(SidebarGroup::new("工具与设置").child(tool_menu))
+            .footer(side_footer);
+
+        let has_notice = !notice.is_empty();
+        let warn_notice = has_notice && is_warning_notice(&notice);
+        let status_left = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .w(px(6.0))
+                    .h(px(6.0))
+                    .rounded_full()
+                    .flex_shrink_0()
+                    .bg(rgb(if warn_notice {
+                        0xf59e0b
+                    } else if has_notice {
+                        p.active_bar
+                    } else {
+                        p.done_bar
+                    })),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_xs()
+                    .text_color(rgb(if has_notice { p.fg } else { p.muted }))
+                    .child(if has_notice {
+                        notice
+                    } else if self.service.is_some() {
+                        let bps = self.records.iter().map(|r| r.bps).sum();
+                        format!("下载总速 {}/s · 独立预览库", Self::fmt_bytes(bps))
+                    } else {
+                        "本地演示 · 不会实际下载".to_string()
+                    }),
+            )
+            .when(has_notice, |el| {
+                el.child(
+                    Button::new("clear-notice")
+                        .ghost()
+                        .xsmall()
+                        .icon(LucideIcon::X)
+                        .tooltip("清除提示")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.notice.clear();
+                            cx.notify();
+                        })),
+                )
+            });
+        let status_bar = StatusBar::new().h(px(30.0)).px_3().left(status_left).right(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .whitespace_nowrap()
+                .font_family(MONO_FONT)
+                .text_xs()
+                .text_color(rgb(p.muted))
+                .child(format!("进行中 {} · 共 {} 项", counts[1], counts[0]))
+                .child(Separator::vertical().h(px(12.0)))
+                .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+        );
+
+        let page_box = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .child(content);
+        let animated_page = if self.bench.is_none() {
+            EffectTransition::new(std::time::Duration::from_millis(140))
+                .ease(ease_out_cubic)
+                .fade(0.88, 1.0)
+                .slide_y(px(4.0), px(0.0))
+                .apply(page_box, ("page-enter", self.page))
+                .into_any_element()
+        } else {
+            page_box.into_any_element()
+        };
+
         div()
             .relative()
             .size_full()
-            .font_family("Microsoft YaHei UI")
+            .font_family(UI_FONT)
             .bg(rgb(p.bg))
             .text_color(rgb(p.fg))
             .flex()
-            .flex_row()
-            .child(sidebar)
+            .flex_col()
+            .child(title_bar)
             .child(
                 div()
                     .flex()
-                    .flex_col()
+                    .flex_row()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
+                    .child(sidebar)
                     .child(
                         div()
                             .flex()
@@ -1357,11 +1458,9 @@ impl Render for MainView {
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .overflow_hidden()
-                            .child(content),
-                    )
-                    .child(status_bar),
+                            .child(animated_page)
+                            .child(status_bar),
+                    ),
             )
-            .children(ctx_overlay)
     }
 }

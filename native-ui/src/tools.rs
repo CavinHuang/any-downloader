@@ -359,7 +359,12 @@ impl MainView {
                                     .flex_wrap()
                                     .items_center()
                                     .gap_2()
-                                    .child(div().flex_1().min_w_0().child(Input::new(&self.proxy)))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(field_input(&self.proxy, self.dark)),
+                                    )
                                     .child(btn(
                                         "set-proxy-apply",
                                         "应用",
@@ -705,7 +710,12 @@ impl MainView {
                                     .flex_wrap()
                                     .items_center()
                                     .gap_2()
-                                    .child(div().flex_1().min_w_0().child(Input::new(&self.dir)))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(field_input(&self.dir, self.dark)),
+                                    )
                                     .child(btn(
                                         "set-dir-apply",
                                         "应用",

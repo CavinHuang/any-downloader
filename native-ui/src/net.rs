@@ -293,11 +293,17 @@ fn kv_row(k: &str, v: &str, p: &Palette) -> Div {
     line()
         .child(
             div()
-                .text_xs()
+                .text_size(px(12.0))
                 .text_color(rgb(p.muted))
                 .child(format!("{k}：")),
         )
-        .child(div().text_xs().text_color(rgb(p.fg)).child(v.to_string()))
+        .child(
+            div()
+                .font_family(MONO_FONT)
+                .text_size(px(12.0))
+                .text_color(rgb(p.fg))
+                .child(v.to_string()),
+        )
 }
 
 impl MainView {
@@ -308,31 +314,30 @@ impl MainView {
                 .justify_between()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(14.0))
                         .font_semibold()
                         .text_color(rgb(p.fg))
                         .child("网络环境与风险"),
                 )
-                .child(btn(
-                    "net-ip-run",
-                    if self.net.ip_busy {
-                        "检测中..."
-                    } else {
-                        "检测网络环境"
-                    },
-                    true,
-                    self.dark,
-                    cx,
-                    |s, _, _| s.net_detect_ip(),
-                )),
+                .child(
+                    btn(
+                        "net-ip-run",
+                        if self.net.ip_busy {
+                            "检测中..."
+                        } else {
+                            "检测网络环境"
+                        },
+                        true,
+                        self.dark,
+                        cx,
+                        |s, _, _| s.net_detect_ip(),
+                    )
+                    .icon(LucideIcon::Globe)
+                    .loading(self.net.ip_busy),
+                ),
         );
         if let Some(err) = &self.net.ip_err {
-            ip_card = ip_card.child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(p.active_bar))
-                    .child(err.clone()),
-            );
+            ip_card = ip_card.child(Alert::error("net-ip-err", SharedString::from(err.clone())));
         }
         if let Some(r) = &self.net.ip_report {
             for (k, v) in [
@@ -375,23 +380,27 @@ impl MainView {
                     .justify_between()
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(px(14.0))
                             .font_semibold()
                             .text_color(rgb(p.fg))
                             .child("服务连通性（点击单项可重测）"),
                     )
-                    .child(btn(
-                        "net-svc-all",
-                        if self.net.all_busy {
-                            "检测中..."
-                        } else {
-                            "全部检测"
-                        },
-                        true,
-                        self.dark,
-                        cx,
-                        |s, _, _| s.net_test_all(),
-                    )),
+                    .child(
+                        btn(
+                            "net-svc-all",
+                            if self.net.all_busy {
+                                "检测中..."
+                            } else {
+                                "全部检测"
+                            },
+                            true,
+                            self.dark,
+                            cx,
+                            |s, _, _| s.net_test_all(),
+                        )
+                        .icon(LucideIcon::Wifi)
+                        .loading(self.net.all_busy),
+                    ),
             )
             .child(line().children(svc_btns))
             .child(
@@ -414,6 +423,8 @@ impl MainView {
                 cx,
                 |s, _, _| s.net_cancel_speed(),
             )
+            .icon(LucideIcon::X)
+            .loading(self.net.speed_canceling)
         } else {
             btn(
                 "net-speed-start",
@@ -423,13 +434,14 @@ impl MainView {
                 cx,
                 |s, _, _| s.net_start_speed(),
             )
+            .icon(LucideIcon::Gauge)
         };
         let mut speed_card = panel(&p).child(
             line()
                 .justify_between()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(14.0))
                         .font_semibold()
                         .text_color(rgb(p.fg))
                         .child("下载带宽测速"),

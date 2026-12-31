@@ -15,12 +15,10 @@ pub(super) struct State {
 impl State {
     pub(super) fn new(w: &mut Window, cx: &mut Context<MainView>) -> Self {
         Self {
-            name_in: cx.new(|cx| InputState::new(w, cx).placeholder("新文件名（下载中需先暂停）")),
-            url_in: cx.new(|cx| {
-                InputState::new(w, cx).placeholder("新直链 http/https（下载中需先暂停）")
-            }),
+            name_in: cx.new(|cx| InputState::new(w, cx).placeholder("输入新文件名（暂停后修改）")),
+            url_in: cx.new(|cx| InputState::new(w, cx).placeholder("输入新 http/https 直链")),
             rate_in: cx
-                .new(|cx| InputState::new(w, cx).placeholder("限速 KB/s（空或 0 恢复默认）")),
+                .new(|cx| InputState::new(w, cx).placeholder("单任务限速 KB/s（0 恢复默认）")),
             filled_name: None,
             filled_url: None,
             checksum: None,
@@ -74,64 +72,53 @@ impl MainView {
         let status = rec.status;
         let priority = rec.priority;
         let mut quick = line()
-            .child(btn(
-                format!("ops-open-{id}"),
-                "打开所在目录",
-                false,
-                dark,
-                cx,
-                {
-                    let tid = id.clone();
-                    move |s, _w, _cx| s.ops_open_dir(&tid)
-                },
-            ))
-            .child(btn(
-                format!("ops-copy-{id}"),
-                "复制链接",
-                false,
-                dark,
-                cx,
-                {
+            .child(
+                btn(
+                    format!("ops-open-{id}"),
+                    "打开所在目录",
+                    false,
+                    dark,
+                    cx,
+                    {
+                        let tid = id.clone();
+                        move |s, _w, _cx| s.ops_open_dir(&tid)
+                    },
+                )
+                .icon(LucideIcon::FolderOpen)
+                .small(),
+            )
+            .child(
+                btn(format!("ops-copy-{id}"), "复制链接", false, dark, cx, {
                     let tid = id.clone();
                     move |s, _w, cx| s.ops_copy_url(&tid, cx)
-                },
-            ))
-            .child(btn(
-                format!("ops-load-{id}"),
-                "载入当前",
-                false,
-                dark,
-                cx,
-                {
+                })
+                .icon(LucideIcon::Copy)
+                .small(),
+            )
+            .child(
+                btn(format!("ops-load-{id}"), "载入当前", false, dark, cx, {
                     let tid = id.clone();
                     move |s, w, cx| s.ops_load_current(&tid, w, cx)
-                },
-            ));
+                })
+                .icon(LucideIcon::RefreshCw)
+                .small(),
+            );
         if status == 4 {
-            quick = quick.child(btn(
-                format!("ops-sha-{id}"),
-                "计算 SHA256",
-                false,
-                dark,
-                cx,
-                {
+            quick = quick.child(
+                btn(format!("ops-sha-{id}"), "计算 SHA256", false, dark, cx, {
                     let tid = id.clone();
                     move |s, _w, _cx| s.ops_checksum(&tid)
-                },
-            ));
+                })
+                .icon(LucideIcon::CheckCheck)
+                .small(),
+            );
         }
         let mut root = div()
             .flex()
             .flex_col()
             .gap_2()
             .text_color(rgb(p.fg))
-            .child(
-                div()
-                    .text_xs()
-                    .font_semibold()
-                    .text_color(rgb(p.muted))
-                    .child("快捷与高级操作"),
-            )
+            .child(field_label("快捷与高级操作", &p))
             .child(quick);
         if self.ops.hashing.as_deref() == Some(id.as_str()) {
             root = root.child(
@@ -148,7 +135,8 @@ impl MainView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_xs()
+                            .font_family(MONO_FONT)
+                            .text_size(px(11.5))
                             .text_color(rgb(p.done_bar))
                             .child(format!("SHA256: {hash}")),
                     )
@@ -172,14 +160,17 @@ impl MainView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&self.ops.name_in).small()),
+                            .child(field_input_compact(&self.ops.name_in, dark)),
                     )
                     .child(
                         btn(format!("ops-rename-{id}"), "重命名", false, dark, cx, {
                             let tid = id.clone();
                             move |s, w, cx| s.ops_rename(&tid, w, cx)
                         })
-                        .w(px(76.)),
+                        .icon(LucideIcon::PenLine)
+                        .small()
+                        .h(px(30.))
+                        .w(px(82.)),
                     ),
             )
             .child(
@@ -188,14 +179,17 @@ impl MainView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&self.ops.url_in).small()),
+                            .child(field_input_compact(&self.ops.url_in, dark)),
                     )
                     .child(
                         btn(format!("ops-url-{id}"), "更新链接", false, dark, cx, {
                             let tid = id.clone();
                             move |s, w, cx| s.ops_update_url(&tid, w, cx)
                         })
-                        .w(px(76.)),
+                        .icon(LucideIcon::Link)
+                        .small()
+                        .h(px(30.))
+                        .w(px(82.)),
                     ),
             );
         if status == 1 {
@@ -219,20 +213,31 @@ impl MainView {
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut row = line().child(div().text_xs().text_color(rgb(p.muted)).child("优先级"));
-        for (prio, label) in [(-1, "低优先"), (0, "普通"), (1, "高优先")] {
-            let tid = id.to_string();
-            row = row.child(btn(
-                format!("ops-prio-{id}-{prio}"),
-                label,
-                prio == current_prio,
-                self.dark,
-                cx,
-                move |s, _w, _cx| s.ops_set_priority(&tid, prio, label),
-            ));
-        }
+        let sel_idx = match current_prio {
+            -1 => 0,
+            1 => 2,
+            _ => 1,
+        };
+        let tid_prio = id.to_string();
+        let prio_tabs = TabBar::new(ElementId::Name(format!("ops-prio-{id}").into()))
+            .segmented()
+            .small()
+            .selected_index(sel_idx)
+            .on_click(cx.listener(move |s, ix: &usize, _, cx| {
+                let (prio, label) = match *ix {
+                    0 => (-1, "低优先"),
+                    2 => (1, "高优先"),
+                    _ => (0, "普通"),
+                };
+                s.ops_set_priority(&tid_prio, prio, label);
+                cx.notify();
+            }))
+            .child(Tab::new().label("低优先"))
+            .child(Tab::new().label("普通"))
+            .child(Tab::new().label("高优先"));
+        let mut row = line().child(field_label("优先级", p)).child(prio_tabs);
         if status == 2 {
-            row = row.child(div().text_xs().text_color(rgb(p.muted)).child("队列"));
+            row = row.child(field_label("队列", p));
             for (dir, label) in [
                 ("top", "置顶"),
                 ("up", "上移"),
@@ -240,14 +245,17 @@ impl MainView {
                 ("bottom", "置底"),
             ] {
                 let tid = id.to_string();
-                row = row.child(btn(
-                    format!("ops-move-{id}-{dir}"),
-                    label,
-                    false,
-                    self.dark,
-                    cx,
-                    move |s, _w, _cx| s.ops_reorder(&tid, dir, label),
-                ));
+                row = row.child(
+                    btn(
+                        format!("ops-move-{id}-{dir}"),
+                        label,
+                        false,
+                        self.dark,
+                        cx,
+                        move |s, _w, _cx| s.ops_reorder(&tid, dir, label),
+                    )
+                    .small(),
+                );
             }
         }
         row
@@ -277,7 +285,7 @@ impl MainView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&self.ops.rate_in).small()),
+                            .child(field_input_compact(&self.ops.rate_in, self.dark)),
                     )
                     .child(btn(
                         format!("ops-rate-set-{id}"),
@@ -344,25 +352,29 @@ impl MainView {
         }
         let tid = id.to_string();
         line()
-            .child(btn_danger(
-                format!("ops-del-arm-{id}"),
-                "移除记录",
-                false,
-                self.dark,
-                cx,
-                move |s, _w, _cx| {
-                    let idle = s
-                        .records
-                        .iter()
-                        .find(|r| r.id == tid)
-                        .is_some_and(|r| is_safe_idle(r.status));
-                    if idle {
-                        s.ops.confirm_delete = Some(tid.clone());
-                    } else {
-                        s.notice = "仅暂停、完成、失败或已取消的任务可移除".into();
-                    }
-                },
-            ))
+            .child(
+                btn_danger(
+                    format!("ops-del-arm-{id}"),
+                    "移除记录",
+                    false,
+                    self.dark,
+                    cx,
+                    move |s, _w, _cx| {
+                        let idle = s
+                            .records
+                            .iter()
+                            .find(|r| r.id == tid)
+                            .is_some_and(|r| is_safe_idle(r.status));
+                        if idle {
+                            s.ops.confirm_delete = Some(tid.clone());
+                        } else {
+                            s.notice = "仅暂停、完成、失败或已取消的任务可移除".into();
+                        }
+                    },
+                )
+                .icon(LucideIcon::Trash)
+                .small(),
+            )
             .child(
                 div()
                     .text_xs()
