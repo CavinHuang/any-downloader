@@ -1,0 +1,741 @@
+const STATUS: [&str; 7] = ["全部", "进行中", "排队", "暂停", "完成", "失败", "取消"];
+
+#[derive(Clone, Copy)]
+struct Palette {
+    brand: u32,
+    bg: u32,
+    card: u32,
+    header: u32,
+    border: u32,
+    fg: u32,
+    muted: u32,
+    track: u32,
+    active_bar: u32,
+    done_bar: u32,
+    idle_bar: u32,
+    active_badge: (u32, u32),
+    done_badge: (u32, u32),
+    idle_badge: (u32, u32),
+}
+
+impl Palette {
+    fn of(dark: bool) -> Self {
+        if dark {
+            Self {
+                brand: 0x0f223d,
+                bg: 0x0f141d,
+                card: 0x161d29,
+                header: 0x121822,
+                border: 0x263143,
+                fg: 0xe6edf6,
+                muted: 0x8a99b0,
+                track: 0x243044,
+                active_bar: 0x3b82f6,
+                done_bar: 0x22c55e,
+                idle_bar: 0x64748b,
+                active_badge: (0x172b4d, 0x60a5fa),
+                done_badge: (0x123325, 0x4ade80),
+                idle_badge: (0x222b3a, 0x9aa8bc),
+            }
+        } else {
+            Self {
+                brand: 0x0f223d,
+                bg: 0xf5f7fa,
+                card: 0xffffff,
+                header: 0xf0f3f8,
+                border: 0xdce3ed,
+                fg: 0x162030,
+                muted: 0x64748b,
+                track: 0xe2e8f0,
+                active_bar: 0x2563eb,
+                done_bar: 0x16a34a,
+                idle_bar: 0x94a3b8,
+                active_badge: (0xdbeafe, 0x1d4ed8),
+                done_badge: (0xdcfce7, 0x15803d),
+                idle_badge: (0xeef2f6, 0x475569),
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Item {
+    name: String,
+    url: String,
+    percent: u8,
+    status: usize,
+}
+
+struct MainView {
+    tasks: Vec<Item>,
+    matched: Vec<usize>,
+    counts: [usize; 7],
+    selected: std::collections::BTreeSet<usize>,
+    page: usize,
+    filter: usize,
+    sort: usize,
+    compact: bool,
+    detail: Option<usize>,
+    confirm: Option<usize>,
+    dark: bool,
+    query: String,
+    scroll: UniformListScrollHandle,
+    input: Entity<InputState>,
+    link: Entity<InputState>,
+    dir: Entity<InputState>,
+    proxy: Entity<InputState>,
+    tab: usize,
+    flags: [bool; 16],
+    limit: usize,
+    segments: usize,
+    probe: usize,
+    notice: String,
+    _input_sub: Subscription,
+}
+
+fn btn(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    primary: bool,
+    dark: bool,
+    cx: &mut Context<MainView>,
+    action: impl Fn(&mut MainView, &mut Window, &mut Context<MainView>) + 'static,
+) -> Stateful<Div> {
+    let p = Palette::of(dark);
+    let id: SharedString = id.into();
+    let label: SharedString = label.into();
+    let (bg, hover_bg, border, fg) = if primary {
+        (
+            p.active_bar,
+            if dark { 0x2563eb } else { 0x1d4ed8 },
+            p.active_bar,
+            0xffffff,
+        )
+    } else {
+        (p.card, p.header, p.border, p.fg)
+    };
+    div()
+        .id(id)
+        .h(px(30.0))
+        .px_3()
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(rgb(border))
+        .bg(rgb(bg))
+        .hover(move |s| s.bg(rgb(hover_bg)))
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(fg))
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, window, cx| {
+            action(this, window, cx);
+            cx.notify();
+        }))
+        .child(label)
+}
+
+impl MainView {
+    fn new(cfg: Config, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mode = if cfg.dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        Theme::change(mode, Some(window), cx);
+        sync_titlebar_theme(window, cfg.dark);
+
+        let hosts = [
+            "cdn.anything.local/releases",
+            "mirrors.anything.local/pkg",
+            "files.anything.local/media",
+            "dl.anything.local/archive",
+        ];
+        let mix = [4usize, 2, 3, 5, 6, 4, 2, 3, 4];
+        let mut idle = 0usize;
+        let tasks = demo::fixtures(cfg.count, cfg.active, cfg.seed)
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let (status, percent) = if t.active {
+                    (1, t.percent.min(99))
+                } else {
+                    let st = mix[idle % mix.len()];
+                    idle += 1;
+                    let pct = match st {
+                        4 => 100,
+                        2 => 0,
+                        3 => {
+                            if t.percent == 0 || t.percent >= 100 {
+                                35 + ((i * 17) % 50) as u8
+                            } else {
+                                t.percent
+                            }
+                        }
+                        5 => {
+                            if t.percent == 0 || t.percent >= 100 {
+                                18 + ((i * 23) % 60) as u8
+                            } else {
+                                t.percent
+                            }
+                        }
+                        _ => {
+                            if t.percent == 0 || t.percent >= 100 {
+                                10 + ((i * 13) % 45) as u8
+                            } else {
+                                t.percent
+                            }
+                        }
+                    };
+                    (st, pct)
+                };
+                let url = format!("https://{}/{}", hosts[i % hosts.len()], t.name);
+                Item {
+                    name: t.name,
+                    url,
+                    percent,
+                    status,
+                }
+            })
+            .collect();
+
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索任务名称或链接..."));
+        let link = cx.new(|cx| InputState::new(window, cx).placeholder("输入演示下载链接"));
+        let dir = cx.new(|cx| {
+            let mut s = InputState::new(window, cx).placeholder("保存目录");
+            s.set_value("D:\\Downloads\\Anything", window, cx);
+            s
+        });
+        let proxy = cx.new(|cx| {
+            let mut s = InputState::new(window, cx).placeholder("代理地址");
+            s.set_value("http://127.0.0.1:7890", window, cx);
+            s
+        });
+
+        let _input_sub = cx.observe(&input, |this, input, cx| {
+            let next = input.read(cx).value().to_string();
+            if this.query != next {
+                this.query = next;
+                this.refresh();
+                cx.notify();
+            }
+        });
+
+        cx.observe_keystrokes(|this, ev, _window, cx| {
+            let k = &ev.keystroke;
+            let ctrl = (k.modifiers.control || k.modifiers.platform) && !k.modifiers.alt;
+            if ctrl && k.key.eq_ignore_ascii_case("n") {
+                this.go(1);
+                cx.notify();
+            } else if k.key == "escape" {
+                if this.confirm.is_some() {
+                    this.confirm = None;
+                } else if this.page != 0 {
+                    this.go(0);
+                } else if !this.notice.is_empty() {
+                    this.notice.clear();
+                } else if !this.selected.is_empty() {
+                    this.selected.clear();
+                }
+                cx.notify();
+            }
+        })
+        .detach();
+
+        let mut view = Self {
+            tasks,
+            matched: Vec::new(),
+            counts: [0; 7],
+            selected: std::collections::BTreeSet::new(),
+            page: 0,
+            filter: 0,
+            sort: 0,
+            compact: false,
+            detail: None,
+            confirm: None,
+            dark: cfg.dark,
+            query: String::new(),
+            scroll: UniformListScrollHandle::new(),
+            input,
+            link,
+            dir,
+            proxy,
+            tab: 0,
+            flags: [
+                true, true, true, false, true, true, false, true, true, true, false, false, false,
+                false, false, false,
+            ],
+            limit: 4,
+            segments: 8,
+            probe: 0,
+            notice: String::new(),
+            _input_sub,
+        };
+        view.refresh();
+        view
+    }
+
+    fn go(&mut self, page: usize) {
+        self.page = page;
+        self.notice.clear();
+        self.confirm = None;
+    }
+
+    fn refresh(&mut self) {
+        self.counts = [0; 7];
+        self.counts[0] = self.tasks.len();
+        for item in &self.tasks {
+            if (1..7).contains(&item.status) {
+                self.counts[item.status] += 1;
+            }
+        }
+        let q = self.query.trim().to_lowercase();
+        self.matched = self
+            .tasks
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                (self.filter == 0 || item.status == self.filter)
+                    && (q.is_empty()
+                        || item.name.to_lowercase().contains(&q)
+                        || item.url.to_lowercase().contains(&q))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        match self.sort {
+            1 => self
+                .matched
+                .sort_by_cached_key(|&i| (self.tasks[i].name.to_lowercase(), i)),
+            2 => self.matched.sort_by(|&a, &b| {
+                self.tasks[b]
+                    .percent
+                    .cmp(&self.tasks[a].percent)
+                    .then_with(|| a.cmp(&b))
+            }),
+            _ => {}
+        }
+        if !self.selected.is_empty() {
+            let visible: std::collections::HashSet<usize> = self.matched.iter().copied().collect();
+            self.selected.retain(|i| visible.contains(i));
+        }
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+    }
+
+    fn set_dark(&mut self, dark: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.dark = dark;
+        let mode = if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        Theme::change(mode, Some(window), cx);
+        sync_titlebar_theme(window, dark);
+        cx.notify();
+    }
+}
+
+impl Render for MainView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let compact = _window.viewport_size().height < px(620.0);
+        let content = match self.page {
+            0 => self.list(cx),
+            1 => self.create(cx),
+            2 => self.details(cx),
+            3 => self.sniff(cx),
+            4 => self.network(cx),
+            5 => self.settings(cx),
+            6 => self.extension(cx),
+            7 => self.confirmation(cx),
+            8 => self.progress(cx),
+            9 => self.completed(cx),
+            _ => self.list(cx),
+        };
+        let p = Palette::of(self.dark);
+        let dark = self.dark;
+        let page = self.page;
+        let filter = self.filter;
+        let notice = self.notice.clone();
+        let counts = self.counts;
+        let tools = [
+            (3usize, "资源嗅探"),
+            (4, "网络诊断"),
+            (5, "下载设置"),
+            (6, "浏览器扩展"),
+        ];
+        let dot_colors = [
+            0x60a5fa, 0x3b82f6, 0x94a3b8, 0xf59e0b, 0x22c55e, 0xef4444, 0x64748b,
+        ];
+
+        let brand = div()
+            .id("brand-home")
+            .px_3()
+            .pt_3()
+            .pb_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_shrink_0()
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.filter = 0;
+                this.refresh();
+                this.go(0);
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .w(px(28.0))
+                    .h(px(28.0))
+                    .rounded(px(7.0))
+                    .bg(rgb(0x2563eb))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .w(px(2.0))
+                            .h(px(7.0))
+                            .bg(rgb(0xffffff))
+                            .rounded(px(1.0)),
+                    )
+                    .child(div().w(px(10.0)).h(px(2.0)).bg(rgb(0xffffff)))
+                    .child(div().w(px(6.0)).h(px(2.0)).bg(rgb(0xffffff)))
+                    .child(div().w(px(2.0)).h(px(2.0)).bg(rgb(0xffffff)))
+                    .child(
+                        div()
+                            .mt(px(2.0))
+                            .w(px(12.0))
+                            .h(px(2.0))
+                            .rounded(px(1.0))
+                            .bg(rgb(0xbfdbfe)),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0xffffff))
+                            .child("Anything"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(rgb(0x8ba3c7))
+                            .child("桌面下载工作台"),
+                    ),
+            );
+
+        let new_btn = div().px_3().pb_3().flex_shrink_0().child(
+            div()
+                .id("nav-new")
+                .h(px(34.0))
+                .px_3()
+                .rounded(px(7.0))
+                .bg(rgb(if page == 1 { 0x3b82f6 } else { 0x2563eb }))
+                .hover(|s| s.bg(rgb(0x3b82f6)))
+                .flex()
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.go(1);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(0xffffff))
+                        .child("+ 新建下载"),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .text_color(rgb(0xbfdbfe))
+                        .child("Ctrl+N"),
+                ),
+        );
+
+        let nav = div()
+            .id("side-nav")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px_2()
+            .pb_2()
+            .flex()
+            .flex_col()
+            .gap(px(if compact { 0.0 } else { 2.0 }))
+            .child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_size(px(11.0))
+                    .text_color(rgb(0x7c95ba))
+                    .flex_shrink_0()
+                    .child("任务筛选"),
+            )
+            .children((0..7usize).map(|idx| {
+                let active = page == 0 && filter == idx;
+                div()
+                    .id(("nav-filter", idx))
+                    .h(px(if compact { 24.0 } else { 30.0 }))
+                    .px_2()
+                    .rounded(px(6.0))
+                    .bg(rgb(if active { 0x1d385c } else { p.brand }))
+                    .hover(move |s| s.bg(rgb(if active { 0x1d385c } else { 0x162e4d })))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.filter = idx;
+                        this.refresh();
+                        this.go(0);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .bg(rgb(dot_colors[idx])),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(if active {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(rgb(if active { 0xffffff } else { 0xcbd7e8 }))
+                                    .child(STATUS[idx]),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded(px(8.0))
+                            .bg(rgb(if active { 0x2563eb } else { 0x162b48 }))
+                            .text_size(px(11.0))
+                            .text_color(rgb(if active { 0xffffff } else { 0x9bb0cc }))
+                            .child(counts[idx].to_string()),
+                    )
+            }))
+            .child(
+                div()
+                    .px_2()
+                    .pt_3()
+                    .pb_1()
+                    .text_size(px(11.0))
+                    .text_color(rgb(0x7c95ba))
+                    .flex_shrink_0()
+                    .child("工具与设置"),
+            )
+            .children(tools.into_iter().map(|(pg, label)| {
+                let active = page == pg;
+                div()
+                    .id(("nav-tool", pg))
+                    .h(px(if compact { 24.0 } else { 30.0 }))
+                    .px_2()
+                    .rounded(px(6.0))
+                    .bg(rgb(if active { 0x1d385c } else { p.brand }))
+                    .hover(move |s| s.bg(rgb(if active { 0x1d385c } else { 0x162e4d })))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.go(pg);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(if active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(rgb(if active { 0xffffff } else { 0xcbd7e8 }))
+                            .child(label),
+                    )
+                    .when(active, |el| {
+                        el.child(div().w(px(5.0)).h(px(5.0)).rounded_full().bg(rgb(0x60a5fa)))
+                    })
+            }));
+
+        let theme_bar =
+            div()
+                .px_2()
+                .py_2()
+                .border_t_1()
+                .border_color(rgb(0x1b3354))
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .id("nav-theme")
+                        .h(px(30.0))
+                        .px_2()
+                        .rounded(px(6.0))
+                        .bg(rgb(0x162b48))
+                        .hover(|s| s.bg(rgb(0x1e385c)))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.set_dark(!this.dark, window, cx)
+                        }))
+                        .child(div().text_xs().text_color(rgb(0xdbe7f7)).child(if dark {
+                            "切换浅色主题"
+                        } else {
+                            "切换深色主题"
+                        }))
+                        .child(
+                            div()
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(rgb(0x2563eb))
+                                .text_size(px(10.0))
+                                .text_color(rgb(0xffffff))
+                                .child(if dark { "深色" } else { "浅色" }),
+                        ),
+                );
+
+        let sidebar = div()
+            .w(px(174.0))
+            .h_full()
+            .flex_shrink_0()
+            .bg(rgb(p.brand))
+            .border_r_1()
+            .border_color(rgb(if dark { 0x1b2c47 } else { 0x0b1a30 }))
+            .flex()
+            .flex_col()
+            .child(brand)
+            .child(new_btn)
+            .child(nav)
+            .child(theme_bar);
+
+        let has_notice = !notice.is_empty();
+        let status_bar = div()
+            .h(px(32.0))
+            .px_3()
+            .flex_shrink_0()
+            .bg(rgb(p.header))
+            .border_t_1()
+            .border_color(rgb(p.border))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .rounded_full()
+                            .flex_shrink_0()
+                            .bg(rgb(if has_notice { p.active_bar } else { p.done_bar })),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_xs()
+                            .text_color(rgb(if has_notice { p.fg } else { p.muted }))
+                            .child(if has_notice {
+                                notice
+                            } else {
+                                "本地演示 · 不会实际下载".to_string()
+                            }),
+                    )
+                    .when(has_notice, |el| {
+                        el.child(
+                            div()
+                                .id("clear-notice")
+                                .px_2()
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .border_1()
+                                .border_color(rgb(p.border))
+                                .bg(rgb(p.card))
+                                .hover(move |s| s.bg(rgb(p.bg)))
+                                .text_size(px(11.0))
+                                .text_color(rgb(p.muted))
+                                .flex_shrink_0()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.notice.clear();
+                                    cx.notify();
+                                }))
+                                .child("清除"),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_xs()
+                    .text_color(rgb(p.muted))
+                    .child(format!("进行中 {} · 共 {} 项", counts[1], counts[0])),
+            );
+
+        div()
+            .size_full()
+            .font_family("Microsoft YaHei UI")
+            .bg(rgb(p.bg))
+            .text_color(rgb(p.fg))
+            .flex()
+            .flex_row()
+            .child(sidebar)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(content),
+                    )
+                    .child(status_bar),
+            )
+    }
+}

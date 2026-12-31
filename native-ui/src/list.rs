@@ -1,0 +1,815 @@
+use super::*;
+
+fn file_tag(name: &str) -> &'static str {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "iso" | "img" | "dmg" => "镜像",
+        "mp4" | "mkv" | "mov" | "avi" | "webm" | "m3u8" => "视频",
+        "mp3" | "flac" | "wav" | "aac" | "ogg" => "音频",
+        "zip" | "tar" | "gz" | "7z" | "rar" | "xz" | "zst" => "压缩",
+        "exe" | "msi" | "pkg" | "deb" | "rpm" | "apk" => "安装",
+        "pdf" | "doc" | "docx" | "epub" | "md" | "txt" | "csv" => "文档",
+        "png" | "jpg" | "jpeg" | "webp" | "svg" | "gif" => "图片",
+        _ => "文件",
+    }
+}
+
+fn status_colors(status: usize, p: &Palette) -> (u32, (u32, u32)) {
+    match status {
+        1 => (p.active_bar, p.active_badge),
+        4 => (p.done_bar, p.done_badge),
+        _ => (p.idle_bar, p.idle_badge),
+    }
+}
+
+fn action_meta(status: usize) -> (&'static str, bool) {
+    match status {
+        1 => ("暂停", false),
+        2 => ("开始", true),
+        3 => ("恢复", true),
+        4 => ("详情", false),
+        5 => ("重试", true),
+        6 => ("重下", false),
+        _ => ("详情", false),
+    }
+}
+
+fn sort_label(sort: usize) -> &'static str {
+    match sort {
+        1 => "排序:名称",
+        2 => "排序:进度",
+        _ => "排序:默认",
+    }
+}
+
+impl MainView {
+    pub(super) fn list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = Palette::of(self.dark);
+        let filter_name = STATUS.get(self.filter).copied().unwrap_or("全部");
+        let title = if self.filter == 0 {
+            "下载列表".to_string()
+        } else {
+            format!("下载列表 · {filter_name}")
+        };
+        let summary = format!(
+            "显示 {} / 共 {} 项 · 已选 {} 项",
+            self.matched.len(),
+            self.tasks.len(),
+            self.selected.len()
+        );
+        let all_checked =
+            !self.matched.is_empty() && self.matched.iter().all(|i| self.selected.contains(i));
+
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(10.))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.fg))
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.muted))
+                            .child(summary),
+                    ),
+            );
+
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(140.))
+                    .child(Input::new(&self.input)),
+            )
+            .child(btn(
+                "list-clear",
+                "清空",
+                false,
+                self.dark,
+                cx,
+                |s, window, cx| {
+                    let had_query = !s.query.is_empty() || !s.input.read(cx).value().is_empty();
+                    s.input.update(cx, |i, cx| i.set_value("", window, cx));
+                    s.query.clear();
+                    if !had_query && s.filter != 0 {
+                        s.filter = 0;
+                        s.notice = "已重置状态筛选".into();
+                    } else {
+                        s.notice = "已清空搜索条件".into();
+                    }
+                    s.confirm = None;
+                    s.refresh();
+                },
+            ))
+            .child(btn(
+                "list-sort",
+                sort_label(self.sort),
+                false,
+                self.dark,
+                cx,
+                |s, _, _| {
+                    s.sort = (s.sort + 1) % 3;
+                    s.confirm = None;
+                    s.refresh();
+                    s.notice = format!("已切换为{}", sort_label(s.sort));
+                },
+            ))
+            .child(btn(
+                "list-density",
+                if self.compact {
+                    "密度:紧凑"
+                } else {
+                    "密度:舒适"
+                },
+                false,
+                self.dark,
+                cx,
+                |s, _, _| {
+                    s.compact = !s.compact;
+                    s.notice = if s.compact {
+                        "紧凑行高"
+                    } else {
+                        "舒适行高"
+                    }
+                    .into();
+                },
+            ));
+
+        let batch = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(6.))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(btn(
+                        "batch-all",
+                        "全选",
+                        false,
+                        self.dark,
+                        cx,
+                        |s, _, _| {
+                            s.confirm = None;
+                            if s.matched.is_empty() {
+                                s.notice = "当前列表无可选项".into();
+                                return;
+                            }
+                            s.selected.extend(s.matched.iter().copied());
+                            s.notice = format!("已全选 {} 项", s.selected.len());
+                        },
+                    ))
+                    .child(btn(
+                        "batch-none",
+                        "取消选择",
+                        false,
+                        self.dark,
+                        cx,
+                        |s, _, _| {
+                            s.confirm = None;
+                            if s.selected.is_empty() {
+                                s.notice = "当前未选择任务".into();
+                            } else {
+                                s.selected.clear();
+                                s.notice = "已清空选择".into();
+                            }
+                        },
+                    ))
+                    .child(btn(
+                        "batch-pause",
+                        "暂停",
+                        false,
+                        self.dark,
+                        cx,
+                        |s, _, _| {
+                            s.batch_apply(3, &[1, 2], "暂停");
+                        },
+                    ))
+                    .child(btn(
+                        "batch-resume",
+                        "恢复",
+                        false,
+                        self.dark,
+                        cx,
+                        |s, _, _| {
+                            s.batch_apply(1, &[2, 3], "恢复");
+                        },
+                    ))
+                    .child(btn(
+                        "batch-retry",
+                        "重试",
+                        false,
+                        self.dark,
+                        cx,
+                        |s, _, _| {
+                            s.batch_apply(1, &[5, 6], "重试");
+                        },
+                    ))
+                    .child(btn(
+                        "batch-cancel",
+                        "取消",
+                        false,
+                        self.dark,
+                        cx,
+                        |s, _, _| {
+                            if s.selected.is_empty() {
+                                s.notice = "请先勾选要取消的任务".into();
+                                return;
+                            }
+                            let n = s
+                                .selected
+                                .iter()
+                                .filter(|&&i| {
+                                    s.tasks
+                                        .get(i)
+                                        .is_some_and(|t| t.status != 4 && t.status != 6)
+                                })
+                                .count();
+                            if n == 0 {
+                                s.confirm = None;
+                                s.notice = "所选任务均已完成或已取消".into();
+                            } else {
+                                s.confirm = Some(usize::MAX);
+                                s.notice.clear();
+                            }
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(p.muted))
+                    .truncate()
+                    .child(self.notice.clone()),
+            );
+
+        let table_head = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(28.))
+            .px(px(10.))
+            .pr(px(16.))
+            .flex_shrink_0()
+            .bg(rgb(p.header))
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .text_size(px(11.))
+            .text_color(rgb(p.muted))
+            .child(
+                div()
+                    .id("head-check")
+                    .w(px(16.))
+                    .h(px(16.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(3.))
+                    .border_1()
+                    .cursor_pointer()
+                    .border_color(rgb(if all_checked { p.active_bar } else { p.border }))
+                    .bg(rgb(if all_checked { p.active_bar } else { p.card }))
+                    .text_color(rgb(0xffffff))
+                    .text_size(px(10.))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.confirm = None;
+                        let all = !s.matched.is_empty()
+                            && s.matched.iter().all(|i| s.selected.contains(i));
+                        if all {
+                            s.selected.clear();
+                        } else {
+                            s.selected.extend(s.matched.iter().copied());
+                        }
+                        cx.notify();
+                    }))
+                    .child(if all_checked { "✓" } else { "" }),
+            )
+            .child(div().flex_1().min_w_0().child("任务名称"))
+            .child(div().w(px(104.)).flex_shrink_0().child("进度"))
+            .child(
+                div()
+                    .w(px(54.))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .child("状态"),
+            )
+            .child(
+                div()
+                    .w(px(60.))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_end()
+                    .child("操作"),
+            );
+
+        let body = if self.matched.is_empty() {
+            self.empty_state(&p, cx).into_any_element()
+        } else {
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(
+                    gpui_kit::uniform_list(
+                        "tasks",
+                        self.matched.len(),
+                        cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                            range
+                                .filter_map(|pos| {
+                                    let idx = *this.matched.get(pos)?;
+                                    Some(this.task_row(idx, cx))
+                                })
+                                .collect::<Vec<_>>()
+                        }),
+                    )
+                    .track_scroll(&self.scroll)
+                    .size_full(),
+                )
+                .child(gpui_kit::component::scroll::Scrollbar::vertical(
+                    &self.scroll,
+                ))
+                .into_any_element()
+        };
+
+        let list_card = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(p.card))
+            .overflow_hidden()
+            .child(table_head)
+            .child(body);
+
+        let mut root = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .bg(rgb(p.bg))
+            .p(px(12.))
+            .gap(px(8.))
+            .child(header)
+            .child(if self.selected.is_empty() {
+                toolbar.into_any_element()
+            } else {
+                batch.into_any_element()
+            });
+
+        if let Some(bar) = self.confirm_bar(&p, cx) {
+            root = root.child(bar);
+        }
+
+        root.child(list_card).into_any_element()
+    }
+
+    fn batch_apply(&mut self, next: usize, allow: &[usize], verb: &str) {
+        self.confirm = None;
+        if self.selected.is_empty() {
+            self.notice = format!("请先勾选要{verb}的任务");
+            return;
+        }
+        let mut n = 0usize;
+        for &i in &self.selected {
+            if let Some(t) = self.tasks.get_mut(i)
+                && allow.contains(&t.status)
+            {
+                if t.status == 6 || t.percent >= 100 {
+                    t.percent = 0;
+                }
+                t.status = next;
+                n += 1;
+            }
+        }
+        self.refresh();
+        self.notice = if n == 0 {
+            format!("所选任务无可{verb}项")
+        } else {
+            format!("已{verb} {n} 项任务")
+        };
+    }
+
+    fn confirm_bar(&self, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let target = self.confirm?;
+        let (msg, batch) = if target == usize::MAX {
+            let n = self
+                .selected
+                .iter()
+                .filter(|&&i| {
+                    self.tasks
+                        .get(i)
+                        .is_some_and(|t| t.status != 4 && t.status != 6)
+                })
+                .count();
+            if n == 0 {
+                return None;
+            }
+            (
+                format!("确认取消已选 {n} 项任务？仅变更状态为已取消，不删除记录"),
+                true,
+            )
+        } else {
+            let name = self.tasks.get(target)?.name.as_str();
+            (format!("确认取消任务「{name}」？"), false)
+        };
+
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .px(px(10.))
+                .py(px(6.))
+                .flex_shrink_0()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(rgb(p.active_bar))
+                .bg(rgb(p.header))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.fg))
+                        .child(msg),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .flex_shrink_0()
+                        .child(btn(
+                            "confirm-ok",
+                            "确认取消",
+                            true,
+                            self.dark,
+                            cx,
+                            move |s, _, _| {
+                                let mut n = 0usize;
+                                if batch {
+                                    for &i in &s.selected {
+                                        if let Some(t) = s.tasks.get_mut(i)
+                                            && t.status != 4
+                                            && t.status != 6
+                                        {
+                                            t.status = 6;
+                                            n += 1;
+                                        }
+                                    }
+                                } else if let Some(t) = s.tasks.get_mut(target)
+                                    && t.status != 4
+                                    && t.status != 6
+                                {
+                                    t.status = 6;
+                                    n = 1;
+                                }
+                                s.confirm = None;
+                                s.refresh();
+                                s.notice = format!("已取消 {n} 项任务");
+                            },
+                        ))
+                        .child(btn(
+                            "confirm-no",
+                            "放弃",
+                            false,
+                            self.dark,
+                            cx,
+                            |s, _, _| {
+                                s.confirm = None;
+                                s.notice = "已放弃取消操作".into();
+                            },
+                        )),
+                ),
+        )
+    }
+
+    fn empty_state(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let has_tasks = !self.tasks.is_empty();
+        let title = if has_tasks {
+            "没有匹配的任务"
+        } else {
+            "暂无下载任务"
+        };
+        let desc = if has_tasks {
+            "当前筛选状态或搜索关键词下暂无结果，可重置条件或新建任务"
+        } else {
+            "当前内存预览列表为空，点击下方按钮创建下载任务"
+        };
+        let mut actions = div().flex().items_center().gap(px(8.)).pt(px(4.));
+        if has_tasks {
+            actions = actions.child(btn(
+                "empty-reset",
+                "重置筛选与搜索",
+                true,
+                self.dark,
+                cx,
+                |s, window, cx| {
+                    s.filter = 0;
+                    s.query.clear();
+                    s.input.update(cx, |i, cx| i.set_value("", window, cx));
+                    s.confirm = None;
+                    s.refresh();
+                    s.notice = "已重置筛选条件".into();
+                },
+            ));
+        }
+        actions = actions.child(btn(
+            "empty-new",
+            "新建下载",
+            !has_tasks,
+            self.dark,
+            cx,
+            |s, _, _| {
+                s.go(1);
+            },
+        ));
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .items_center()
+            .justify_center()
+            .gap(px(6.))
+            .p(px(24.))
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.fg))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(p.muted))
+                    .child(desc),
+            )
+            .child(actions)
+    }
+
+    fn task_row(&self, idx: usize, cx: &mut Context<Self>) -> AnyElement {
+        let p = Palette::of(self.dark);
+        let item = &self.tasks[idx];
+        let checked = self.selected.contains(&idx);
+        let pct = item.percent.min(100);
+        let (bar_c, badge_c) = status_colors(item.status, &p);
+        let (act_label, act_primary) = action_meta(item.status);
+        let status_text = STATUS.get(item.status).copied().unwrap_or("未知");
+        let row_h = if self.compact { 42. } else { 56. };
+
+        let check = div()
+            .id(("chk", idx))
+            .w(px(16.))
+            .h(px(16.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(3.))
+            .border_1()
+            .cursor_pointer()
+            .border_color(rgb(if checked { p.active_bar } else { p.border }))
+            .bg(rgb(if checked { p.active_bar } else { p.card }))
+            .text_color(rgb(0xffffff))
+            .text_size(px(10.))
+            .on_click(cx.listener(move |s, _, _, cx| {
+                if !s.selected.remove(&idx) {
+                    s.selected.insert(idx);
+                }
+                s.confirm = None;
+                cx.notify();
+            }))
+            .child(if checked { "✓" } else { "" });
+
+        let mut info = div()
+            .id(("open", idx))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .gap(px(2.))
+            .cursor_pointer()
+            .on_click(cx.listener(move |s, _, _, cx| {
+                s.detail = Some(idx);
+                s.go(2);
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .px(px(5.))
+                            .py(px(1.))
+                            .flex_shrink_0()
+                            .rounded(px(3.))
+                            .bg(rgb(p.header))
+                            .border_1()
+                            .border_color(rgb(p.border))
+                            .text_size(px(10.))
+                            .text_color(rgb(p.muted))
+                            .child(file_tag(&item.name)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.fg))
+                            .child(item.name.clone()),
+                    ),
+            );
+
+        if !self.compact {
+            let raw: &str = &item.url;
+            let after_scheme = raw.split_once("://").map_or(raw, |(_, rest)| rest);
+            let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+            let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+            let host = if let Some(rest) = host_port.strip_prefix('[') {
+                rest.split_once(']').map_or(host_port, |(h, _)| h)
+            } else {
+                host_port.split_once(':').map_or(host_port, |(h, _)| h)
+            };
+            let display_url = if host.is_empty() {
+                raw.split(['?', '#']).next().unwrap_or(raw)
+            } else {
+                host
+            };
+            info = info.child(
+                div()
+                    .w_full()
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(rgb(p.muted))
+                    .child(display_url.to_string()),
+            );
+        }
+
+        let progress = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .w(px(104.))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .w(px(66.))
+                    .h(px(6.))
+                    .rounded(px(3.))
+                    .bg(rgb(p.track))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .rounded(px(3.))
+                            .w(px(66.0 * (pct as f32 / 100.0)))
+                            .bg(rgb(bar_c)),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(32.))
+                    .text_size(px(11.))
+                    .text_color(rgb(p.muted))
+                    .child(format!("{pct}%")),
+            );
+
+        let badge = div()
+            .w(px(54.))
+            .flex_shrink_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .px(px(6.))
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .bg(rgb(badge_c.0))
+                    .text_color(rgb(badge_c.1))
+                    .text_size(px(11.))
+                    .child(status_text),
+            );
+
+        let act = div()
+            .w(px(60.))
+            .flex_shrink_0()
+            .flex()
+            .justify_end()
+            .child(btn(
+                SharedString::from(format!("act-{idx}")),
+                act_label,
+                act_primary,
+                self.dark,
+                cx,
+                move |s, _, _| {
+                    s.confirm = None;
+                    let st = match s.tasks.get(idx) {
+                        Some(t) => t.status,
+                        None => return,
+                    };
+                    if st == 4 || st == 0 || st > 6 {
+                        s.detail = Some(idx);
+                        s.go(2);
+                        return;
+                    }
+                    let msg = if let Some(t) = s.tasks.get_mut(idx) {
+                        match t.status {
+                            1 => {
+                                t.status = 3;
+                                format!("已暂停 {}", t.name)
+                            }
+                            2 => {
+                                t.status = 1;
+                                format!("已开始 {}", t.name)
+                            }
+                            3 => {
+                                t.status = 1;
+                                format!("已恢复 {}", t.name)
+                            }
+                            5 => {
+                                t.status = 1;
+                                if t.percent >= 100 {
+                                    t.percent = 0;
+                                }
+                                format!("已重试 {}", t.name)
+                            }
+                            6 => {
+                                t.status = 1;
+                                t.percent = 0;
+                                format!("已重新下载 {}", t.name)
+                            }
+                            _ => String::new(),
+                        }
+                    } else {
+                        String::new()
+                    };
+                    s.refresh();
+                    s.notice = msg;
+                },
+            ));
+
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(row_h))
+            .w_full()
+            .px(px(10.))
+            .pr(px(16.))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .border_b_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(if checked { p.header } else { p.card }))
+            .hover(|s| s.bg(rgb(p.header)))
+            .child(check)
+            .child(info)
+            .child(progress)
+            .child(badge)
+            .child(act)
+            .into_any_element()
+    }
+}
