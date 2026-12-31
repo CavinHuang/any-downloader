@@ -91,6 +91,7 @@ struct MainView {
     probe: usize,
     service_rounds: [usize; 12],
     speed_round: usize,
+    bridge_round: usize,
     notice: String,
     _input_sub: Subscription,
 }
@@ -286,6 +287,7 @@ impl MainView {
             probe: 0,
             service_rounds: [0; 12],
             speed_round: 0,
+            bridge_round: 0,
             notice: String::new(),
             _input_sub,
         };

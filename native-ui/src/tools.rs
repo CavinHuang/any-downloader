@@ -627,14 +627,14 @@ impl MainView {
                     .child(
                         card(&p)
                             .child(card_head("Anything Downloader 桌面预览版", "基于 GPUI Kit 1.2.0 与 Rust 2024 构建的中文下载工作台", &p))
-                            .child(kv_row("版本号", "v1.2.0 桌面预览".into(), &p))
+                            .child(kv_row("版本号", format!("{} · GPUI 预览", env!("CARGO_PKG_VERSION")), &p))
                             .child(kv_row("运行模式", "纯内存交互预览（不联网、不执行系统操作）".into(), &p))
                             .child(kv_row("当前会话", format!("任务 {} 条 · 开关 {} 项 · 并发 {} · 分段 {}", self.tasks.len(), on_cnt, self.limit, self.segments), &p))
                             .child(kv_row("主题与密度", format!("{} · {}", if self.dark { "深色主题" } else { "浅色主题" }, if self.compact { "紧凑密度" } else { "标准密度" }), &p)),
                     )
                     .child(
                         card(&p)
-                            .child(card_head("更新说明", "v1.2.0 预览版主要变更", &p))
+                            .child(card_head("更新说明", "桌面预览版主要变更", &p))
                             .child(div().text_xs().text_color(rgb(p.fg)).child("• 统一深海军蓝侧栏与扁平内容区，支持深浅主题与紧凑密度即时切换。"))
                             .child(div().text_xs().text_color(rgb(p.fg)).child("• 完善设置五分栏，支持并发上限、分段数、目录、代理与开关实时生效。"))
                             .child(div().text_xs().text_color(rgb(p.fg)).child("• 新增浏览器扩展接管说明、Windows 本地 HTTP 桥校验与安装指引。"))
@@ -646,7 +646,7 @@ impl MainView {
                                     .gap_2()
                                     .pt_2()
                                     .child(btn("set-check-upd", "检查更新（模拟）", true, self.dark, cx, |s, _, _| {
-                                        s.notice = "当前已是 v1.2.0 预览版（离线模拟，未发起真实网络请求）".into();
+                                        s.notice = format!("当前为 {} · GPUI 预览（离线模拟，未发起真实网络请求，未执行更新）", env!("CARGO_PKG_VERSION"));
                                     }))
                                     .child(btn("set-about-ext", "浏览器扩展指南", false, self.dark, cx, |s, _, _| s.go(6))),
                             ),
@@ -954,7 +954,10 @@ impl MainView {
         }
 
         let bridge_state = if self.flags[8] {
-            format!("预览就绪（已模拟握手 {} 次，未绑定真实端口）", self.probe)
+            format!(
+                "预览就绪（已模拟握手 {} 次，未绑定真实端口）",
+                self.bridge_round
+            )
         } else {
             "已暂停（开启浏览器接管后可用）".into()
         };
@@ -1038,8 +1041,8 @@ impl MainView {
                             .pt_2()
                             .child(btn("ext-bridge-test", "模拟桥接校验", false, self.dark, cx, |s, _, _| {
                                 if s.flags[8] {
-                                    s.probe += 1;
-                                    s.notice = format!("本地 HTTP 桥模拟握手通过（第 {} 次，未监听真实端口）", s.probe);
+                                    s.bridge_round = s.bridge_round.saturating_add(1);
+                                    s.notice = format!("本地 HTTP 桥模拟握手通过（第 {} 次，未监听真实端口）", s.bridge_round);
                                 } else {
                                     s.notice = "接管已暂停，请先开启「浏览器下载接管」后再校验".into();
                                 }
