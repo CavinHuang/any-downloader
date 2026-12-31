@@ -542,7 +542,7 @@ impl MainView {
                         } else {
                             "检测镜像延迟"
                         },
-                        false,
+                        true,
                         cx,
                         |s, _, _| s.net_probe_mirrors(),
                     )

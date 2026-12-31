@@ -210,7 +210,7 @@ impl MainView {
                             .child(
                                 Switch::new("remote-enable-switch")
                                     .small()
-                                    .label(if r.running { "已开启" } else { "已关闭" })
+                                    .label("启用服务")
                                     .checked(r.running)
                                     .disabled(r.busy)
                                     .on_change(cx.listener(|s, checked: &bool, _, cx| {

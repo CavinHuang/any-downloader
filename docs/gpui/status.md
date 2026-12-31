@@ -10,7 +10,7 @@
 |D03|Windows 独立预览接入 dl-engine|本地 HTTP 闭环通过，积压与异常退出待补测|U03 七张截图初检通过|
 |D04–05|全功能接入已交付（高级操作/嗅探/HLS/确认流）|C04–05 本地集成 28 项通过，异常强杀与媒体合并全集待补测|U04–05 静态复核无硬性阻断，动态/IME/多 DPI 待补|
 |D06–07|设置持久化/诊断/扩展 HTTP 桥接与桌面集成已交付|本地协议/隔离/注册表未污染已核，跨平台与无闪窗待补|U06 静态复核无硬性阻断，U07 托盘与重连待实测|
-|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（彻底迁移至 `gpui-kit = "=1.2.0"`：`theme.json` + `ThemeRegistry` + `cx.theme()` + `overlay`、单层 `Root`、全量原生组件含 `AreaChart`/`Collapsible`/`Pagination`/`Clipboard`/`Link`，并补齐远程添加/二维码、站点解析/镜像测速、任务栏进度、后台通知、文件定位与多窗口 `Esc` 隔离）|C08–09 Windows 本地全检通过（`native-ui` 50 / 工作区 201）；跨平台 CI 与正式签名待执行|U08–09 独立 UI 复核 **21/21 通过**（0 阻断）；跨 DPI/IME/macOS/Linux 待测|
+|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（彻底迁移至 `gpui-kit = "=1.2.0"`、补齐远程添加/二维码、站点解析/镜像测速、任务栏进度、后台通知、文件定位、多窗口 `Esc` 隔离、3 项 UI 微调、Linux CI 守卫与隔离版 Windows NSIS 预览安装器编译验证）|C08–09 Windows 本地全检通过（`native-ui` 50 / 工作区 201）；跨平台 CI 与正式签名待执行|U08–09 本轮增量与交互态独立复核 **14/14 通过**（0 阻断，全套 **25** 张截图归档，含二维码、`Collapsible`、2 页 `Pagination` 与中文 `WM_CHAR` 过滤）；多 DPI/真实 IME 候选窗/macOS/Linux 待测|
 
 ## C00 · Codex 独立复核
 
@@ -259,3 +259,33 @@ Antigravity 两条开发线并行交付，Codex 复审后集成。Windows 标题
   - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
   - `.smoke/Anything-GPUI-full-windows-x64.zip`（`16,764,213` bytes）：SHA256 `E05D48D5E3350CA1B1D5DF84360151263B6FDA9A007A48EDA590FDE6587D6C11`
   - `.smoke/Anything-GPUI-full-screenshots.zip`（21 张 PNG，`1,535,575` bytes）：SHA256 `2AD98A16D9EE46D55371CD18BA86713D9FC5793B1CB755EAA64014E2B3A50FB9`
+
+## 2026-12-31 · UI 微调、Linux CI 加固、隔离版 NSIS 预览安装器与全交互态验收
+
+在 `feature/gpui-0.9` 上完成 3 项 UI 细节微调、非 Windows CI 守卫与 Linux 依赖补齐、隔离版 Windows NSIS 预览安装器（仅编译校验，未运行安装器）以及全部未截屏交互态与中文 `WM_CHAR` 过滤验收（`crates/dl-*`、`src-tauri/*`、`native-ui/Cargo.toml`、`native-ui/Cargo.lock`、`main` 均未改动，未推送）。
+
+- **源码微调与跨平台守卫**：
+  - `native-ui/src/net.rs`：网络诊断第 4 张卡片 `检测镜像延迟` 按钮统一为实心主蓝，与上方 3 张卡片一致。
+  - `native-ui/src/remote.rs`：远程添加开关标签改为 `启用服务`，消除与左侧 `运行中` / `已停止` 标签的文案重复。
+  - `native-ui/src/prefs.rs`：关于页 `尚未检查` 紧贴 `检查最新稳定版` 右侧（未检查态弱化为次要文字色），`打开日志目录` 右对齐独立分区。
+  - `native-ui/src/desktop.rs`：为 `reveal_target_path` 补齐 `#[cfg_attr(not(any(target_os = "windows", target_os = "macos", test)), allow(dead_code))]`，并移除非 Windows 模块顶层未使用的 `reveal_target_path` 导入（改为 macOS 块内直接调用 `super::reveal_target_path`）。
+- **隔离版 Windows NSIS 预览安装器与跨平台 CI**：
+  - `scripts/gpui-installer.nsi`（新，纯 ASCII）：`Unicode True`、LZMA 固实压缩、`RequestExecutionLevel user`、简体中文/英文双语；安装至 `%LOCALAPPDATA%\Programs\Anything Downloader GPUI Preview`、独立卸载键 `HKCU\...\Uninstall\AnythingGPUIpreview`，卸载保留用户下载目录与 SQLite 数据目录并仅清理 `AnythingGPUIpreview` 自启值。
+  - `scripts/package-gpui.ps1`：新增 `-SkipInstaller` / `-RequireInstaller`，通过 `PATH`、`$env:LOCALAPPDATA\tauri\NSIS` 及标准 `Program Files` 定位 `makensis.exe`（无硬编码个人路径），校验生成文件大小与 `VersionInfo` 并写入 `SHA256SUMS.txt` 与 `gpui-preview-manifest.json`。
+  - `.github/workflows/gpui-ci.yml`：触发路径纳入 `scripts/package-gpui.ps1` 与 `scripts/gpui-installer.nsi`；补齐 Linux `gpui-pre-linux` 编译依赖（`libxkbcommon-x11-dev`、`libwayland-dev`、`libxcb-shape0-dev`、`libxcb-xfixes0-dev`、`libfreetype6-dev`）；Windows 打包改为调用 `scripts/package-gpui.ps1 -OutDir dist -SkipBuild` 并按平台上传产物。
+- **自动化验证与全交互态 QA**：
+  - `native-ui`：`cargo +1.100.1 fmt --check`、`rustfmt +1.100.1 --edition 2024 --check src/shell.rs`、`clippy --release --locked --all-targets -- -D warnings` 全部零警告通过；`test --release --locked` **50 passed, 0 failed, 0 ignored**；`build --release --locked` 通过；静态残留扫描（`struct Palette|Palette::of|rgb\(p\.|Root::new`）**0** 匹配。
+  - 三套 Windows QA 脚本全部退出码 `0`（共 **25** 张新鲜 PNG，无 `AnythingGPUIpreview` 注册表残留、日志干净）：
+    - `capture.py`（模拟页扩至 12 条资源形成 2 页 `Pagination`）：`demo.bin` 逐字节一致、`AlertDialog` `Esc` 关闭（`diff=0.754`）、`25-sniff-pagination-p1.png`（第 1/2 页底部第 8–10 项）、`24-sniff-pagination-p2.png`（第 2/2 页剩余 2 项，`diff=0.072`）、`23-remote-qr-active.png`（开启后 `116×116` SVG 二维码清晰渲染并干净停止，`on=0.087`/`off=0.016`）、`22-create-collapsible.png`（`diff=0.019`）。
+    - `qa_popups.py`：`popup-demo.bin` 逐字节一致、主窗全程最小化展示 58% `AreaChart` 曲线、关弹窗进程存活。
+    - `qa_dynamic.py`：`U01` 多尺寸深浅主题、`U02+U03`（`scroll=0.152 search=0.122 clear=0.053 zh=0.044 btn_new=0.059 esc=0.104`，验证 UTF-16 中文 `WM_CHAR` `"镜像"` 过滤）、`U06` `max_concurrent=2` 持久化重载、`U07` 双实例锁（CLI 退出码 `2`）及 SQLite `integrity_check == ok`。
+- **独立只读 UI 复核**：
+  - 独立审查员 `1951456f-7ce1-423d-8a39-d86ef61738ee`（未读取源码）审阅本轮 13 张关键与回归截图：首轮 12/13 通过、提出 1 项证据阻断（`03-sniff-live.png` 首屏未滚至分页栏）；补抓 `25-sniff-pagination-p1.png` 复核后最终结论 **`PASS（14/14 通过，阻断项：0）`**。
+  - 诚实记录非阻塞轻微建议：`03` 首屏无常显滚动条提示（分页条位于第 1 页底部）、`<`/`>` 箭头禁用态边框偏克制、`22` 折叠摘要分割线宽度未铺满、`18` `展开分段` 文案、`12 条` vs `12 项` 量词统一、`21` 模态遮罩未覆盖侧栏/标题栏、`08` 注册表键名文案略技术化、`23` 描述文案精简与 `12` 窄窗长路径常规截断。
+- **更新后产物与校验和**（安装器仅编译校验，未执行）：
+  - `E:\cargo-target\release\anything-native-preview.exe`（`45,590,016` bytes）：SHA256 `6C43D86E4994A7FAF6E6AE4360B42ED94718ACB6829FB1A491E31BED2AE2AB2D`
+  - `.smoke/dist/Anything-GPUI-v0.9.0-preview.1-windows-x64.zip`（`16,764,568` bytes）：SHA256 `BA35318A743F9DADD373E18430533053EDC6F082945016DC9D22DC8091F87886`
+  - `.smoke/dist/Anything-GPUI-v0.9.0-preview.1-windows-x64-setup.exe`（`11,013,381` bytes，NSIS LZMA 23.9%，`ProductName=Anything Downloader (GPUI Preview)`，`FileVersion=0.9.0-preview.1`）：SHA256 `42C854DA9F24965B2DF8DCDB12BE4E3DC749E69F66647BBC4EFC05A191D74043`
+  - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
+  - `.smoke/Anything-GPUI-full-windows-x64.zip`（`16,764,568` bytes）：SHA256 `BA35318A743F9DADD373E18430533053EDC6F082945016DC9D22DC8091F87886`
+  - `.smoke/Anything-GPUI-full-screenshots.zip`（25 张 PNG，`1,877,156` bytes）：SHA256 `B1C0A68874B2FB22952B2A8E75AA36CBF2DBB440B83D51A576EEEF2D9B2840F7`

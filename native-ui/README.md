@@ -30,15 +30,15 @@ Windows x64 解压后直接运行 `anything-native-preview.exe`（已嵌入应�
 
 ## 尚待完成
 
-- 正式安装包（NSIS/DMG/AppImage）、代码签名/公证与生产 minisign 自动更新发布链路尚未接入（正式版 `v0.8.3` 保持不变）。
-- 尚未完成 macOS / Linux 实机验证、多显示器/跨 DPI（100%–200%）及微软拼音 IME 候选窗动态验收。
+- 正式安装包分发链路（DMG/AppImage、代码签名/公证与生产 minisign 自动更新）尚未接入（正式版 `v0.8.3` 保持不变）；隔离版 Windows NSIS 预览安装器脚本（`scripts/gpui-installer.nsi`）已就绪并通过本地编译校验（未运行安装器）。
+- 尚未完成 macOS / Linux 实机验证、多显示器/跨 DPI（100%–200%）及微软拼音 IME 候选窗动态验收（`qa_dynamic.py` 已覆盖 UTF-16 中文 `WM_CHAR` 过滤校验）。
 - 同口径 Tauri `dl-app.exe` 与 GPUI 隔离对比及 GPUI **60 s × 3 轮** `10,000/32` 帧率长跑已完成（参见 [性能基准报告](../docs/gpui/perf-benchmark.md)）；硬件级 ETW/PresentMon GPU 呈现时间戳与输入到绘制延迟仍待按需补测。
-- 末轮 4 项轻微 UI 细节、独立确认/进度弹窗、全面 UI/UX 精修、彻底的 `gpui-kit = "=1.2.0"` 迁移（嵌入式 `theme.json` + `ThemeRegistry` + `cx.theme()` + `overlay`、单层 `Root`、全量原生组件含 `AreaChart`/`Collapsible`/`Pagination`/`Clipboard`/`Link`）、多窗口 `Esc` 隔离修复以及剩余核心业务能力（`dl-remote` 局域网远程添加与二维码、站点解析与镜像测速、`ITaskbarList3` 任务栏进度、后台完成通知、文件精准定位、打开日志目录）均已实现并通过独立 UI 复核（21/21 通过，见 [迁移记录](../docs/gpui/status.md)）。
-- 已知轻微非阻塞打磨项：`09` 关于页 `尚未检查` 与 `打开日志目录` 顺序、`08` 远程卡片 `已停止`/`已关闭` 文案重复、`04`/`13` 第 4 张卡片按钮权重、`14` 列表默认自动隐藏滚动条。
+- 末轮 4 项轻微 UI 细节、独立确认/进度弹窗、全面 UI/UX 精修、彻底的 `gpui-kit = "=1.2.0"` 迁移、多窗口 `Esc` 隔离修复、剩余核心业务能力（远程添加/二维码、站点解析/镜像测速、任务栏进度、后台通知、文件定位、打开日志目录）以及 3 项 UI 微调（网络诊断第 4 张按钮统一实心主蓝、远程开关标签 `启用服务`、关于页 `尚未检查` 紧贴主按钮）均已实现并通过独立 UI 复核（本轮 14/14 增量与交互态全通过，含二维码、`Collapsible` 与 2 页 `Pagination`，全套 25 张截图已归档，见 [迁移记录](../docs/gpui/status.md)）。
+- 已知轻微非阻塞建议：`03` 首屏无常显滚动条提示（分页信息位于第 1 页底部）、`<`/`>` 箭头禁用态边框可增强、`22` 折叠摘要分割线宽度、`18` `展开分段` 文案、`12 条`/`12 项` 量词统一、`21` 仅主内容区蒙层、`08` 注册表路径文案略技术化、`23` 描述文案精简与 `14` 自动隐藏滚动条。
 
 ## 打包与源码构建
 
-在仓库根目录执行 `pwsh -File scripts/package-gpui.ps1`（已构建时可加 `-SkipBuild`）可在 `.smoke/dist/` 生成便携包、扩展包、`SHA256SUMS.txt` 与预览清单 `gpui-preview-manifest.json`。
+在仓库根目录执行 `pwsh -File scripts/package-gpui.ps1`（已构建时可加 `-SkipBuild`，跳过安装器可加 `-SkipInstaller`，强制要求 `makensis.exe` 可加 `-RequireInstaller`）可在 `.smoke/dist/` 生成便携包、扩展包、`SHA256SUMS.txt`、预览清单 `gpui-preview-manifest.json`，并在本机存在 `makensis.exe` 时一并编译隔离版 Windows NSIS 预览安装器 `Anything-GPUI-v0.9.0-preview.1-windows-x64-setup.exe`（默认安装至 `%LOCALAPPDATA%\Programs\Anything Downloader GPUI Preview` 并使用独立卸载键 `AnythingGPUIpreview`，不与 `v0.8.3` 冲突，卸载不删除下载或 SQLite 数据目录）。
 
 在 `native-ui` 目录使用 Rust 1.100.1 和 Windows MSVC 工具链（独立 `Cargo.lock` 仅用于该目录）：
 

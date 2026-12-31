@@ -914,12 +914,23 @@ impl MainView {
             )
             .child(
                 line()
+                    .justify_between()
                     .child(
-                        btn("prefs-check-release", check_lbl, true, cx, |s, _w, _cx| {
-                            s.check_release()
-                        })
-                        .icon(LucideIcon::RefreshCw)
-                        .loading(self.prefs.checking),
+                        line()
+                            .child(
+                                btn("prefs-check-release", check_lbl, true, cx, |s, _w, _cx| {
+                                    s.check_release()
+                                })
+                                .icon(LucideIcon::RefreshCw)
+                                .loading(self.prefs.checking),
+                            )
+                            .child(Label::new(self.prefs.latest.clone()).text_xs().text_color(
+                                if self.prefs.latest == "尚未检查" {
+                                    muted
+                                } else {
+                                    fg
+                                },
+                            )),
                     )
                     .child(
                         btn(
@@ -947,11 +958,6 @@ impl MainView {
                             },
                         )
                         .icon(LucideIcon::FolderOpen),
-                    )
-                    .child(
-                        Label::new(self.prefs.latest.clone())
-                            .text_xs()
-                            .text_color(fg),
                     ),
             )
             .child(

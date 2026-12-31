@@ -95,6 +95,10 @@ pub(crate) fn compute_taskbar_state(records: &[Record]) -> TaskbarState {
     }
 }
 
+#[cfg_attr(
+    not(any(target_os = "windows", target_os = "macos", test)),
+    allow(dead_code)
+)]
 pub(crate) fn reveal_target_path(dir: &str, filename: Option<&str>) -> Option<PathBuf> {
     let dir_path = Path::new(dir.trim());
     if !dir_path.is_absolute() {
@@ -1074,7 +1078,7 @@ mod platform {
 
 #[cfg(not(target_os = "windows"))]
 mod platform {
-    use super::{Path, PathBuf, TaskbarState, TrayAction, Window, reveal_target_path};
+    use super::{Path, PathBuf, TaskbarState, TrayAction, Window};
     pub const SUPPORTED: bool = false;
     pub struct TrayHandle;
     #[derive(Default)]
@@ -1089,7 +1093,7 @@ mod platform {
     }
     pub fn reveal_path_blocking(dir: &str, filename: Option<&str>) -> bool {
         #[cfg(target_os = "macos")]
-        if let Some(target) = reveal_target_path(dir, filename)
+        if let Some(target) = super::reveal_target_path(dir, filename)
             && target.exists()
             && std::process::Command::new("open")
                 .arg("-R")
