@@ -9,7 +9,6 @@ pub(super) struct State {
     checksum: Option<(String, String)>,
     hashing: Option<String>,
     rate_cap: Option<(String, Option<u64>)>,
-    confirm_delete: Option<String>,
 }
 
 impl State {
@@ -24,7 +23,6 @@ impl State {
             checksum: None,
             hashing: None,
             rate_cap: None,
-            confirm_delete: None,
         }
     }
 
@@ -44,9 +42,6 @@ impl State {
         if self.rate_cap.as_ref().is_some_and(|(t, _)| t == id) {
             self.rate_cap = None;
         }
-        if self.confirm_delete.as_deref() == Some(id) {
-            self.confirm_delete = None;
-        }
     }
 
     pub(super) fn any_input_focused(&self, w: &Window, cx: &App) -> bool {
@@ -58,37 +53,27 @@ impl State {
 
 impl MainView {
     pub(super) fn task_panel(&self, idx: usize, cx: &mut Context<Self>) -> Div {
-        let p = Palette::of(self.dark);
-        let dark = self.dark;
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let primary = cx.theme().primary;
+        let success = cx.theme().success;
         let Some(rec) = self.records.get(idx) else {
-            return panel(&p).child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(p.muted))
-                    .child("任务不存在或已移除"),
-            );
+            return div().child(Label::new("任务不存在或已移除").text_xs().text_color(muted));
         };
         let id = rec.id.clone();
         let status = rec.status;
         let priority = rec.priority;
         let mut quick = line()
             .child(
-                btn(
-                    format!("ops-open-{id}"),
-                    "打开所在目录",
-                    false,
-                    dark,
-                    cx,
-                    {
-                        let tid = id.clone();
-                        move |s, _w, _cx| s.ops_open_dir(&tid)
-                    },
-                )
+                btn(format!("ops-open-{id}"), "打开所在目录", false, cx, {
+                    let tid = id.clone();
+                    move |s, _w, _cx| s.ops_open_dir(&tid)
+                })
                 .icon(LucideIcon::FolderOpen)
                 .small(),
             )
             .child(
-                btn(format!("ops-copy-{id}"), "复制链接", false, dark, cx, {
+                btn(format!("ops-copy-{id}"), "复制链接", false, cx, {
                     let tid = id.clone();
                     move |s, _w, cx| s.ops_copy_url(&tid, cx)
                 })
@@ -96,7 +81,7 @@ impl MainView {
                 .small(),
             )
             .child(
-                btn(format!("ops-load-{id}"), "载入当前", false, dark, cx, {
+                btn(format!("ops-load-{id}"), "载入当前", false, cx, {
                     let tid = id.clone();
                     move |s, w, cx| s.ops_load_current(&tid, w, cx)
                 })
@@ -105,7 +90,7 @@ impl MainView {
             );
         if status == 4 {
             quick = quick.child(
-                btn(format!("ops-sha-{id}"), "计算 SHA256", false, dark, cx, {
+                btn(format!("ops-sha-{id}"), "计算 SHA256", false, cx, {
                     let tid = id.clone();
                     move |s, _w, _cx| s.ops_checksum(&tid)
                 })
@@ -117,15 +102,14 @@ impl MainView {
             .flex()
             .flex_col()
             .gap_2()
-            .text_color(rgb(p.fg))
-            .child(field_label("快捷与高级操作", &p))
+            .text_color(fg)
+            .child(field_label("快捷与高级操作", cx))
             .child(quick);
         if self.ops.hashing.as_deref() == Some(id.as_str()) {
             root = root.child(
-                div()
+                Label::new("正在计算 SHA256 校验和...")
                     .text_xs()
-                    .text_color(rgb(p.active_bar))
-                    .child("正在计算 SHA256 校验和..."),
+                    .text_color(primary),
             );
         } else if let Some((_, hash)) = self.ops.checksum.as_ref().filter(|(t, _)| t == &id) {
             let hash_copy = hash.clone();
@@ -137,20 +121,22 @@ impl MainView {
                             .min_w_0()
                             .font_family(MONO_FONT)
                             .text_size(px(11.5))
-                            .text_color(rgb(p.done_bar))
+                            .text_color(success)
                             .child(format!("SHA256: {hash}")),
                     )
-                    .child(btn(
-                        format!("ops-copy-sha-{id}"),
-                        "复制校验和",
-                        false,
-                        dark,
-                        cx,
-                        move |s, _w, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(hash_copy.clone()));
-                            s.notice = "已复制 SHA256 校验和".into();
-                        },
-                    )),
+                    .child(
+                        btn(
+                            format!("ops-copy-sha-{id}"),
+                            "复制校验和",
+                            false,
+                            cx,
+                            move |s, _w, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(hash_copy.clone()));
+                                s.notice = "已复制 SHA256 校验和".into();
+                            },
+                        )
+                        .small(),
+                    ),
             );
         }
         root = root
@@ -160,16 +146,15 @@ impl MainView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(field_input_compact(&self.ops.name_in, dark)),
+                            .child(field_input(&self.ops.name_in).small()),
                     )
                     .child(
-                        btn(format!("ops-rename-{id}"), "重命名", false, dark, cx, {
+                        btn(format!("ops-rename-{id}"), "重命名", false, cx, {
                             let tid = id.clone();
                             move |s, w, cx| s.ops_rename(&tid, w, cx)
                         })
                         .icon(LucideIcon::PenLine)
                         .small()
-                        .h(px(30.))
                         .w(px(82.)),
                     ),
             )
@@ -179,30 +164,28 @@ impl MainView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(field_input_compact(&self.ops.url_in, dark)),
+                            .child(field_input(&self.ops.url_in).small()),
                     )
                     .child(
-                        btn(format!("ops-url-{id}"), "更新链接", false, dark, cx, {
+                        btn(format!("ops-url-{id}"), "更新链接", false, cx, {
                             let tid = id.clone();
                             move |s, w, cx| s.ops_update_url(&tid, w, cx)
                         })
                         .icon(LucideIcon::Link)
                         .small()
-                        .h(px(30.))
                         .w(px(82.)),
                     ),
             );
         if status == 1 {
             root = root.child(
-                div()
+                Label::new("提示：下载中任务需先暂停再重命名或更换链接")
                     .text_xs()
-                    .text_color(rgb(p.muted))
-                    .child("提示：下载中任务需先暂停再重命名或更换链接"),
+                    .text_color(muted),
             );
         }
-        root.child(self.ops_queue_row(&id, status, priority, &p, cx))
-            .child(self.ops_rate_box(&id, status, &p, cx))
-            .child(self.ops_remove_box(&id, status, &p, cx))
+        root.child(self.ops_queue_row(&id, status, priority, cx))
+            .child(self.ops_rate_box(&id, status, cx))
+            .child(self.ops_remove_box(&id, status, cx))
     }
 
     fn ops_queue_row(
@@ -210,7 +193,6 @@ impl MainView {
         id: &str,
         status: usize,
         current_prio: i32,
-        p: &Palette,
         cx: &mut Context<Self>,
     ) -> Div {
         let sel_idx = match current_prio {
@@ -235,9 +217,9 @@ impl MainView {
             .child(Tab::new().label("低优先"))
             .child(Tab::new().label("普通"))
             .child(Tab::new().label("高优先"));
-        let mut row = line().child(field_label("优先级", p)).child(prio_tabs);
+        let mut row = line().child(field_label("优先级", cx)).child(prio_tabs);
         if status == 2 {
-            row = row.child(field_label("队列", p));
+            row = row.child(field_label("队列", cx));
             for (dir, label) in [
                 ("top", "置顶"),
                 ("up", "上移"),
@@ -250,7 +232,6 @@ impl MainView {
                         format!("ops-move-{id}-{dir}"),
                         label,
                         false,
-                        self.dark,
                         cx,
                         move |s, _w, _cx| s.ops_reorder(&tid, dir, label),
                     )
@@ -261,12 +242,14 @@ impl MainView {
         row
     }
 
-    fn ops_rate_box(&self, id: &str, status: usize, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn ops_rate_box(&self, id: &str, status: usize, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
         if status != 1 {
-            return div()
-                .text_xs()
-                .text_color(rgb(p.muted))
-                .child("单任务限速：仅下载中任务可实时调整（外部下载不支持）");
+            return div().child(
+                Label::new("单任务限速：仅下载中任务可实时调整（外部下载不支持）")
+                    .text_xs()
+                    .text_color(muted),
+            );
         }
         let hint = match self.ops.rate_cap.as_ref().filter(|(t, _)| t == id) {
             Some((_, cap)) => format_rate(*cap),
@@ -278,77 +261,46 @@ impl MainView {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().text_xs().text_color(rgb(p.muted)).child(hint))
+            .child(Label::new(hint).text_xs().text_color(muted))
             .child(
                 line()
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(field_input_compact(&self.ops.rate_in, self.dark)),
+                            .child(field_input(&self.ops.rate_in).small()),
                     )
-                    .child(btn(
-                        format!("ops-rate-set-{id}"),
-                        "应用限速",
-                        true,
-                        self.dark,
-                        cx,
-                        move |s, _w, cx| s.ops_apply_rate(&tid_set, false, cx),
-                    ))
-                    .child(btn(
-                        format!("ops-rate-clr-{id}"),
-                        "解除限速",
-                        false,
-                        self.dark,
-                        cx,
-                        move |s, _w, cx| s.ops_apply_rate(&tid_clr, true, cx),
-                    )),
+                    .child(
+                        btn(
+                            format!("ops-rate-set-{id}"),
+                            "应用限速",
+                            true,
+                            cx,
+                            move |s, _w, cx| s.ops_apply_rate(&tid_set, false, cx),
+                        )
+                        .small(),
+                    )
+                    .child(
+                        btn(
+                            format!("ops-rate-clr-{id}"),
+                            "解除限速",
+                            false,
+                            cx,
+                            move |s, _w, cx| s.ops_apply_rate(&tid_clr, true, cx),
+                        )
+                        .small(),
+                    ),
             )
     }
 
-    fn ops_remove_box(&self, id: &str, status: usize, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn ops_remove_box(&self, id: &str, status: usize, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
         if !is_safe_idle(status) {
-            return div()
-                .text_xs()
-                .text_color(rgb(p.muted))
-                .child("移除记录：请先暂停或取消任务，仅空闲态可安全移除");
-        }
-        if self.ops.confirm_delete.as_deref() == Some(id) {
-            let effect = if status == 4 {
-                "确认移除记录？将删除数据库记录并清理临时残留（.dlctrl / .dlpart / dl-tmp），不会删除已完成文件。"
-            } else {
-                "确认移除记录？将删除数据库记录并清理断点临时文件（.dlpart / .dlctrl / dl-tmp），不会触碰已有成品文件。"
-            };
-            let tid_ok = id.to_string();
-            return div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p_2()
-                .rounded_md()
-                .border_1()
-                .border_color(rgb(p.border))
-                .bg(rgb(p.header))
-                .child(div().text_xs().text_color(rgb(p.fg)).child(effect))
-                .child(
-                    line()
-                        .child(btn_danger(
-                            format!("ops-del-ok-{id}"),
-                            "确认移除",
-                            true,
-                            self.dark,
-                            cx,
-                            move |s, _w, _cx| s.ops_confirm_remove(&tid_ok),
-                        ))
-                        .child(btn(
-                            format!("ops-del-no-{id}"),
-                            "取消",
-                            false,
-                            self.dark,
-                            cx,
-                            |s, _w, _cx| s.ops.confirm_delete = None,
-                        )),
-                );
+            return div().child(
+                Label::new("移除记录：请先暂停或取消任务，仅空闲态可安全移除")
+                    .text_xs()
+                    .text_color(muted),
+            );
         }
         let tid = id.to_string();
         line()
@@ -357,29 +309,16 @@ impl MainView {
                     format!("ops-del-arm-{id}"),
                     "移除记录",
                     false,
-                    self.dark,
                     cx,
-                    move |s, _w, _cx| {
-                        let idle = s
-                            .records
-                            .iter()
-                            .find(|r| r.id == tid)
-                            .is_some_and(|r| is_safe_idle(r.status));
-                        if idle {
-                            s.ops.confirm_delete = Some(tid.clone());
-                        } else {
-                            s.notice = "仅暂停、完成、失败或已取消的任务可移除".into();
-                        }
-                    },
+                    move |s, w, cx| s.ops_open_remove_dialog(&tid, w, cx),
                 )
                 .icon(LucideIcon::Trash)
                 .small(),
             )
             .child(
-                div()
+                Label::new("仅清理临时残留，不删除成品文件")
                     .text_xs()
-                    .text_color(rgb(p.muted))
-                    .child("仅清理临时残留，不删除成品文件"),
+                    .text_color(muted),
             )
     }
 
@@ -446,7 +385,6 @@ impl MainView {
         self.ops.rate_in.update(cx, |i, cx| i.set_value("", w, cx));
         self.ops.filled_name = Some((id.to_string(), name));
         self.ops.filled_url = Some((id.to_string(), url));
-        self.ops.confirm_delete = None;
         self.notice = "已载入当前任务信息".into();
         if status == 1 {
             let tid = id.to_string();
@@ -662,21 +600,58 @@ impl MainView {
         self.guard_queued(ok);
     }
 
-    pub(super) fn ops_confirm_remove(&mut self, id: &str) {
-        if self.ops.confirm_delete.as_deref() != Some(id) {
+    pub(super) fn ops_open_remove_dialog(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rec) = self.records.iter().find(|r| r.id == id) else {
+            self.notice = "任务已不存在".into();
+            return;
+        };
+        if !is_safe_idle(rec.status) {
+            self.notice = "仅暂停、完成、失败或已取消的任务可移除".into();
             return;
         }
+        let desc = if rec.status == 4 {
+            "将删除数据库记录并清理临时残留（.dlctrl / .dlpart / dl-tmp），不会删除已完成成品文件。"
+        } else {
+            "将删除数据库记录并清理断点临时文件（.dlpart / .dlctrl / dl-tmp），不会触碰已有成品文件。"
+        };
+        let tid = id.to_string();
+        let weak = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let wk = weak.clone();
+            let id_ok = tid.clone();
+            alert
+                .confirm()
+                .centered()
+                .title("确认移除记录")
+                .description(desc)
+                .ok_text("确认移除")
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("返回")
+                .on_ok(move |_, _, cx| {
+                    let _ = wk.update(cx, |s, cx| {
+                        s.ops_confirm_remove(&id_ok);
+                        cx.notify();
+                    });
+                    true
+                })
+        });
+    }
+
+    pub(super) fn ops_confirm_remove(&mut self, id: &str) {
         let Some(rec) = self.records.iter().find(|r| r.id == id) else {
             self.ops.clear_task(id);
             self.notice = "任务已不存在".into();
             return;
         };
         if !is_safe_idle(rec.status) {
-            self.ops.confirm_delete = None;
             self.notice = "任务正在运行或排队，请先暂停/取消后再移除".into();
             return;
         }
-        self.ops.confirm_delete = None;
         let tid = id.to_string();
         let ok = self.job(move |engine, ui| async move {
             let res = engine.remove(&tid).await;

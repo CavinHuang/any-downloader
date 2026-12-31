@@ -29,6 +29,9 @@ const QUALITIES: [(&str, &str, &str); 4] = [
 pub(super) struct State {
     pub(super) loaded: bool,
     tab: usize,
+    limit_input: Entity<InputState>,
+    seg_input: Entity<InputState>,
+    _num_subs: Vec<Subscription>,
     bps: Entity<InputState>,
     yt_dlp: Entity<InputState>,
     ffmpeg: Entity<InputState>,
@@ -46,10 +49,43 @@ pub(super) struct State {
 
 impl State {
     pub(super) fn new(w: &mut Window, cx: &mut Context<MainView>) -> Self {
+        let limit_input = cx.new(|cx| {
+            InputState::new(w, cx)
+                .default_value("4")
+                .step(1.0)
+                .min(1.0)
+                .max(16.0)
+        });
+        let seg_input = cx.new(|cx| {
+            InputState::new(w, cx)
+                .default_value("8")
+                .step(1.0)
+                .min(1.0)
+                .max(32.0)
+        });
+        let limit_sub = cx.subscribe(&limit_input, |this, state, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change)
+                && let Ok(v) = state.read(cx).value().trim().parse::<usize>()
+            {
+                this.limit = v.clamp(1, 16);
+                cx.notify();
+            }
+        });
+        let seg_sub = cx.subscribe(&seg_input, |this, state, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change)
+                && let Ok(v) = state.read(cx).value().trim().parse::<usize>()
+            {
+                this.segments = v.clamp(1, 32);
+                cx.notify();
+            }
+        });
         Self {
             loaded: false,
             tab: 0,
-            bps: cx.new(|cx| InputState::new(w, cx).placeholder("0 表示不限速（单位 KB/s）")),
+            limit_input,
+            seg_input,
+            _num_subs: vec![limit_sub, seg_sub],
+            bps: cx.new(|cx| InputState::new(w, cx).placeholder("0 为不限")),
             yt_dlp: cx
                 .new(|cx| InputState::new(w, cx).placeholder("留空则自动查找 PATH 中的 yt-dlp")),
             ffmpeg: cx
@@ -69,7 +105,9 @@ impl State {
     }
 
     pub(super) fn any_input_focused(&self, w: &Window, cx: &App) -> bool {
-        self.bps.read(cx).focus_handle(cx).is_focused(w)
+        self.limit_input.read(cx).focus_handle(cx).is_focused(w)
+            || self.seg_input.read(cx).focus_handle(cx).is_focused(w)
+            || self.bps.read(cx).focus_handle(cx).is_focused(w)
             || self.yt_dlp.read(cx).focus_handle(cx).is_focused(w)
             || self.ffmpeg.read(cx).focus_handle(cx).is_focused(w)
             || self.quality.read(cx).focus_handle(cx).is_focused(w)
@@ -102,24 +140,24 @@ struct Loaded {
 
 impl MainView {
     pub(super) fn live_settings(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::of(self.dark);
-        let tabs = TabBar::new("prefs-tabs")
-            .segmented()
-            .selected_index(self.prefs.tab)
-            .on_click(cx.listener(|s, ix: &usize, _, cx| {
-                s.prefs.tab = *ix;
-                cx.notify();
-            }))
-            .children(TABS.iter().map(|(_, name)| Tab::new().label(*name)));
+        let muted = cx.theme().muted_foreground;
+        let tabs = div().flex().child(
+            TabBar::new("prefs-tabs")
+                .segmented()
+                .selected_index(self.prefs.tab)
+                .on_click(cx.listener(|s, ix: &usize, _, cx| {
+                    s.prefs.tab = *ix;
+                    cx.notify();
+                }))
+                .children(TABS.iter().map(|(_, name)| Tab::new().label(*name))),
+        );
         let mut body = div().flex().flex_col().gap_3().child(tabs);
         body = match self.prefs.tab {
-            0 => body.child(self.common_tab(&p, cx)),
-            1 => body.child(self.proxy_tab(&p, cx)),
-            2 => body.child(self.media_tab(&p, cx)),
-            3 => body
-                .child(self.advanced_tab(&p, cx))
-                .child(self.sys_panel(cx)),
-            _ => body.child(self.about_tab(&p, cx)),
+            0 => body.child(self.common_tab(cx)),
+            1 => body.child(self.proxy_tab(cx)),
+            2 => body.child(self.media_tab(cx)),
+            3 => body.child(self.advanced_tab(cx)).child(self.sys_panel(cx)),
+            _ => body.child(self.about_tab(cx)),
         };
         if self.prefs.tab < 4 {
             let save_lbl = if self.prefs.saving {
@@ -129,29 +167,28 @@ impl MainView {
             };
             let mut bar = line()
                 .child(
-                    btn("prefs-save", save_lbl, true, self.dark, cx, |s, _w, cx| {
+                    btn("prefs-save", save_lbl, true, cx, |s, _w, cx| {
                         s.save_settings(cx)
                     })
                     .icon(LucideIcon::Check)
                     .loading(self.prefs.saving),
                 )
                 .child(
-                    btn(
-                        "prefs-reload",
-                        "重新加载",
-                        false,
-                        self.dark,
-                        cx,
-                        |s, _w, _cx| s.load_settings(),
-                    )
+                    btn("prefs-reload", "重新加载", false, cx, |s, _w, _cx| {
+                        s.load_settings()
+                    })
                     .icon(LucideIcon::RotateCcw),
                 );
             if !self.prefs.status.is_empty() {
-                bar = bar.child(lbl(self.prefs.status.clone(), p.muted));
+                bar = bar.child(
+                    Label::new(self.prefs.status.clone())
+                        .text_xs()
+                        .text_color(muted),
+                );
             }
-            body = body.child(panel(&p).child(bar));
+            body = body.child(panel(cx).child(bar));
         }
-        live_page("设置", "下载参数、网络代理、媒体工具与系统配置", body, &p)
+        live_page("设置", "下载参数、网络代理、媒体工具与系统配置", body, cx)
     }
 
     pub(super) fn load_settings(&mut self) {
@@ -247,6 +284,12 @@ impl MainView {
             ui.post(move |s, w, cx| {
                 s.limit = data.limit;
                 s.segments = data.segments;
+                s.prefs
+                    .limit_input
+                    .update(cx, |i, cx| i.set_value(data.limit.to_string(), w, cx));
+                s.prefs
+                    .seg_input
+                    .update(cx, |i, cx| i.set_value(data.segments.to_string(), w, cx));
                 s.dir.update(cx, |i, cx| i.set_value(data.dir, w, cx));
                 s.proxy.update(cx, |i, cx| i.set_value(data.proxy, w, cx));
                 s.prefs
@@ -319,8 +362,34 @@ impl MainView {
                 return;
             }
         };
-        let limit = self.limit.clamp(1, 16);
-        let segments = self.segments.clamp(1, 32);
+        let limit = match self
+            .prefs
+            .limit_input
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<usize>()
+        {
+            Ok(v) if (1..=16).contains(&v) => v,
+            _ => {
+                self.set_status("最大并发数必须为 1–16 的整数");
+                return;
+            }
+        };
+        let segments = match self
+            .prefs
+            .seg_input
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<usize>()
+        {
+            Ok(v) if (1..=32).contains(&v) => v,
+            _ => {
+                self.set_status("单任务分片必须为 1–32 的整数");
+                return;
+            }
+        };
         let pairs: [(&str, String); 16] = [
             ("default_dir", dir.clone()),
             ("max_concurrent", limit.to_string()),
@@ -414,35 +483,29 @@ impl MainView {
         self.notice = msg.into();
     }
 
-    fn common_tab(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn common_tab(&self, cx: &mut Context<Self>) -> GroupBox {
+        let muted = cx.theme().muted_foreground;
         let cur_bps = self.prefs.bps.read(cx).value().trim().to_string();
-        let mut bps_row = line();
+        let mut bps_row = line().child(
+            Input::new(&self.prefs.bps)
+                .w(px(196.0))
+                .suffix(Label::new("KB/s").text_xs().text_color(muted)),
+        );
         for (id, name, val) in BPS_PRESETS {
             let active = cur_bps == val || (val == "0" && cur_bps.is_empty());
-            bps_row = bps_row.child(btn(id, name, active, self.dark, cx, move |s, w, cx| {
+            bps_row = bps_row.child(btn(id, name, active, cx, move |s, w, cx| {
                 s.prefs
                     .bps
                     .update(cx, |i, cx| i.set_value(val.to_string(), w, cx));
             }));
         }
-        panel(p)
-            .child(field_label("默认下载目录（绝对路径）", p))
+        let form = v_form()
             .child(
-                line()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(field_input(&self.dir, self.dark)),
-                    )
-                    .children(cfg!(target_os = "windows").then(|| {
-                        btn(
-                            "prefs-dir-pick",
-                            "浏览...",
-                            false,
-                            self.dark,
-                            cx,
-                            |s, _w, cx| {
+                field().label("默认下载目录（绝对路径）").child(
+                    line()
+                        .child(div().flex_1().min_w_0().child(path_input(&self.dir)))
+                        .children(cfg!(target_os = "windows").then(|| {
+                            btn("prefs-dir-pick", "浏览...", false, cx, |s, _w, cx| {
                                 let initial = s.dir.read(cx).value().to_string();
                                 s.job(move |_engine, ui| async move {
                                     let picked = tokio::task::spawn_blocking(move || {
@@ -457,178 +520,112 @@ impl MainView {
                                         });
                                     }
                                 });
+                            })
+                        }))
+                        .child(btn(
+                            "prefs-dir-default",
+                            "恢复默认",
+                            false,
+                            cx,
+                            |s, w, cx| {
+                                let d = default_dir();
+                                s.dir.update(cx, |i, cx| i.set_value(d, w, cx));
                             },
-                        )
-                    }))
-                    .child(btn(
-                        "prefs-dir-default",
-                        "恢复默认",
-                        false,
-                        self.dark,
-                        cx,
-                        |s, w, cx| {
-                            let d = default_dir();
-                            s.dir.update(cx, |i, cx| i.set_value(d, w, cx));
-                        },
-                    )),
+                        )),
+                ),
             )
             .child(
-                line()
-                    .child(field_label("最大并发数", p))
-                    .child(
-                        div()
-                            .min_w(px(28.0))
-                            .h(px(26.0))
-                            .px(px(6.0))
-                            .rounded(px(5.0))
-                            .bg(rgb(p.header))
-                            .border_1()
-                            .border_color(rgb(p.border))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .font_family(MONO_FONT)
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.fg))
-                            .child(self.limit.to_string()),
-                    )
-                    .child(
-                        btn(
-                            "prefs-limit-dec",
-                            "-",
-                            false,
-                            self.dark,
-                            cx,
-                            |s, _w, _cx| s.limit = s.limit.saturating_sub(1).max(1),
+                field().label("并发与分片").child(
+                    line()
+                        .gap_4()
+                        .child(
+                            line()
+                                .child(field_label("最大并发数", cx))
+                                .child(NumberInput::new(&self.prefs.limit_input).w(px(124.0))),
                         )
-                        .w(px(30.0))
-                        .h(px(30.0))
-                        .px_0(),
-                    )
-                    .child(
-                        btn(
-                            "prefs-limit-inc",
-                            "+",
-                            false,
-                            self.dark,
-                            cx,
-                            |s, _w, _cx| s.limit = (s.limit + 1).min(16),
-                        )
-                        .w(px(30.0))
-                        .h(px(30.0))
-                        .px_0(),
-                    )
-                    .child(field_label("单任务分片", p))
-                    .child(
-                        div()
-                            .min_w(px(28.0))
-                            .h(px(26.0))
-                            .px(px(6.0))
-                            .rounded(px(5.0))
-                            .bg(rgb(p.header))
-                            .border_1()
-                            .border_color(rgb(p.border))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .font_family(MONO_FONT)
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.fg))
-                            .child(self.segments.to_string()),
-                    )
-                    .child(
-                        btn("prefs-seg-dec", "-", false, self.dark, cx, |s, _w, _cx| {
-                            s.segments = s.segments.saturating_sub(1).max(1)
-                        })
-                        .w(px(30.0))
-                        .h(px(30.0))
-                        .px_0(),
-                    )
-                    .child(
-                        btn("prefs-seg-inc", "+", false, self.dark, cx, |s, _w, _cx| {
-                            s.segments = (s.segments + 1).min(32)
-                        })
-                        .w(px(30.0))
-                        .h(px(30.0))
-                        .px_0(),
-                    ),
+                        .child(
+                            line()
+                                .child(field_label("单任务分片", cx))
+                                .child(NumberInput::new(&self.prefs.seg_input).w(px(124.0))),
+                        ),
+                ),
             )
-            .child(field_label("全局限速（KB/s，0 为不限）", p))
-            .child(field_input(&self.prefs.bps, self.dark))
-            .child(bps_row)
-            .child(field_label("外观（即时生效并自动保存）", p))
+            .child(field().label("全局限速（KB/s，0 为不限）").child(bps_row))
             .child(
-                line()
-                    .gap_4()
-                    .child(
-                        Switch::new("prefs-theme-switch")
-                            .label("深色主题")
-                            .checked(self.dark)
-                            .on_change(cx.listener(|s, checked: &bool, w, cx| {
-                                s.set_dark(*checked, w, cx);
-                            })),
-                    )
-                    .child(
-                        Switch::new("prefs-compact-switch")
-                            .label("紧凑列表行高")
-                            .checked(self.compact)
-                            .on_change(cx.listener(|s, checked: &bool, _, cx| {
-                                s.compact = *checked;
-                                s.save_setting_kv(
-                                    "gpui_compact",
-                                    if s.compact { "on" } else { "off" }.to_string(),
-                                );
-                                cx.notify();
-                            })),
-                    ),
-            )
+                field().label("外观（即时生效并自动保存）").child(
+                    line()
+                        .gap_4()
+                        .child(
+                            Switch::new("prefs-theme-switch")
+                                .label("深色主题")
+                                .checked(self.dark)
+                                .on_change(cx.listener(|s, checked: &bool, w, cx| {
+                                    s.set_dark(*checked, w, cx);
+                                })),
+                        )
+                        .child(
+                            Switch::new("prefs-compact-switch")
+                                .label("紧凑列表行高")
+                                .checked(self.compact)
+                                .on_change(cx.listener(|s, checked: &bool, _, cx| {
+                                    s.compact = *checked;
+                                    s.save_setting_kv(
+                                        "gpui_compact",
+                                        if s.compact { "on" } else { "off" }.to_string(),
+                                    );
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+            );
+        panel(cx).child(form)
     }
 
-    fn proxy_tab(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn proxy_tab(&self, cx: &mut Context<Self>) -> GroupBox {
         let mode_idx = PROXY_MODES
             .iter()
             .position(|(_, _, mode)| *mode == self.prefs.proxy_mode)
             .unwrap_or(0);
-        let modes = TabBar::new("prefs-proxy-mode")
-            .segmented()
-            .selected_index(mode_idx)
-            .on_click(cx.listener(|s, ix: &usize, _, cx| {
-                if let Some((_, _, mode)) = PROXY_MODES.get(*ix) {
-                    s.prefs.proxy_mode = mode;
-                    cx.notify();
-                }
-            }))
-            .children(
-                PROXY_MODES
-                    .iter()
-                    .map(|(_, name, _)| Tab::new().label(*name)),
-            );
+        let modes = div().flex().child(
+            TabBar::new("prefs-proxy-mode")
+                .segmented()
+                .selected_index(mode_idx)
+                .on_click(cx.listener(|s, ix: &usize, _, cx| {
+                    if let Some((_, _, mode)) = PROXY_MODES.get(*ix) {
+                        s.prefs.proxy_mode = mode;
+                        cx.notify();
+                    }
+                }))
+                .children(
+                    PROXY_MODES
+                        .iter()
+                        .map(|(_, name, _)| Tab::new().label(*name)),
+                ),
+        );
         let is_custom = self.prefs.proxy_mode == "custom";
         let input_wrap = if is_custom {
-            field_input(&self.proxy, self.dark)
+            field_input(&self.proxy)
         } else {
-            field_input_disabled(&self.proxy, self.dark)
+            Input::new(&self.proxy).disabled(true)
         };
-        let mut card = panel(p)
-            .child(field_label("代理模式", p))
-            .child(modes)
-            .child(field_label(
-                "代理地址（仅“自定义”模式生效；支持 http/https/socks5/socks5h，禁止含账号密码）",
-                p,
-            ))
-            .child(div().w_full().min_w_0().child(input_wrap));
+        let form = v_form()
+            .child(field().label("代理模式").child(modes))
+            .child(
+                field()
+                    .label("代理地址（仅“自定义”模式生效；支持 http/https/socks5/socks5h，禁止含账号密码）")
+                    .child(div().w_full().min_w_0().child(input_wrap)),
+            );
+        let mut card = panel(cx).child(form);
         if !is_custom {
             card = card.child(helper_text(
                 "当前模式下无需填写代理地址，切换为“自定义”后生效",
-                p,
+                cx,
             ));
         }
         card
     }
 
-    fn media_tab(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn media_tab(&self, cx: &mut Context<Self>) -> GroupBox {
         let cur_q = self
             .prefs
             .quality
@@ -639,30 +636,24 @@ impl MainView {
         let mut qrow = line();
         for (id, name, val) in QUALITIES {
             let active = cur_q == val || (val == "best" && cur_q.is_empty());
-            qrow = qrow.child(btn(id, name, active, self.dark, cx, move |s, w, cx| {
+            qrow = qrow.child(btn(id, name, active, cx, move |s, w, cx| {
                 s.prefs
                     .quality
                     .update(cx, |i, cx| i.set_value(val.to_string(), w, cx));
             }));
         }
-        panel(p)
-            .child(field_label("yt-dlp 可执行文件路径", p))
+        let form = v_form()
             .child(
-                line()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(field_input(&self.prefs.yt_dlp, self.dark)),
-                    )
-                    .children(cfg!(target_os = "windows").then(|| {
-                        btn(
-                            "prefs-ytdlp-pick",
-                            "浏览...",
-                            false,
-                            self.dark,
-                            cx,
-                            |s, _w, cx| {
+                field().label("yt-dlp 可执行文件路径").child(
+                    line()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(path_input(&self.prefs.yt_dlp)),
+                        )
+                        .children(cfg!(target_os = "windows").then(|| {
+                            btn("prefs-ytdlp-pick", "浏览...", false, cx, |s, _w, cx| {
                                 let initial = s.prefs.yt_dlp.read(cx).value().to_string();
                                 s.job(move |_engine, ui| async move {
                                     let picked = tokio::task::spawn_blocking(move || {
@@ -682,27 +673,21 @@ impl MainView {
                                         });
                                     }
                                 });
-                            },
-                        )
-                    })),
+                            })
+                        })),
+                ),
             )
-            .child(field_label("ffmpeg 可执行文件路径", p))
             .child(
-                line()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(field_input(&self.prefs.ffmpeg, self.dark)),
-                    )
-                    .children(cfg!(target_os = "windows").then(|| {
-                        btn(
-                            "prefs-ffmpeg-pick",
-                            "浏览...",
-                            false,
-                            self.dark,
-                            cx,
-                            |s, _w, cx| {
+                field().label("ffmpeg 可执行文件路径").child(
+                    line()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(path_input(&self.prefs.ffmpeg)),
+                        )
+                        .children(cfg!(target_os = "windows").then(|| {
+                            btn("prefs-ffmpeg-pick", "浏览...", false, cx, |s, _w, cx| {
                                 let initial = s.prefs.ffmpeg.read(cx).value().to_string();
                                 s.job(move |_engine, ui| async move {
                                     let picked = tokio::task::spawn_blocking(move || {
@@ -722,45 +707,52 @@ impl MainView {
                                         });
                                     }
                                 });
-                            },
-                        )
-                    })),
+                            })
+                        })),
+                ),
             )
-            .child(field_label("默认媒体画质", p))
-            .child(field_input(&self.prefs.quality, self.dark))
-            .child(qrow)
             .child(
-                line()
-                    .gap_4()
-                    .child(
-                        Switch::new("prefs-subs-switch")
-                            .label("下载字幕")
-                            .checked(self.prefs.subs)
-                            .on_change(cx.listener(|s, checked: &bool, _, cx| {
-                                s.prefs.subs = *checked;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Switch::new("prefs-meta-switch")
-                            .label("嵌入元数据")
-                            .checked(self.prefs.meta)
-                            .on_change(cx.listener(|s, checked: &bool, _, cx| {
-                                s.prefs.meta = *checked;
-                                cx.notify();
-                            })),
-                    ),
+                field()
+                    .label("默认媒体画质")
+                    .child(field_input(&self.prefs.quality)),
             )
+            .child(field().child(qrow))
+            .child(
+                field().child(
+                    line()
+                        .gap_4()
+                        .child(
+                            Switch::new("prefs-subs-switch")
+                                .label("下载字幕")
+                                .checked(self.prefs.subs)
+                                .on_change(cx.listener(|s, checked: &bool, _, cx| {
+                                    s.prefs.subs = *checked;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Switch::new("prefs-meta-switch")
+                                .label("嵌入元数据")
+                                .checked(self.prefs.meta)
+                                .on_change(cx.listener(|s, checked: &bool, _, cx| {
+                                    s.prefs.meta = *checked;
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+            );
+        panel(cx).child(form)
     }
 
-    fn advanced_tab(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn advanced_tab(&self, cx: &mut Context<Self>) -> Div {
+        let fg = cx.theme().foreground;
         div()
             .flex()
             .flex_col()
             .gap_2()
             .child(
-                panel(p)
-                    .child(field_label("同名文件冲突策略与文件属性", p))
+                panel(cx)
+                    .child(field_label("同名文件冲突策略与文件属性", cx))
                     .child(
                         line()
                             .gap_4()
@@ -787,128 +779,119 @@ impl MainView {
                     ),
             )
             .child(
-                panel(p)
+                panel(cx)
                     .child(
-                        div()
+                        Label::new("任务备份与导入导出")
                             .text_size(px(14.0))
                             .font_semibold()
-                            .text_color(rgb(p.fg))
-                            .child("任务备份与导入导出"),
+                            .text_color(fg),
                     )
                     .child(helper_text(
                         "导出仅包含链接、目录、文件名与类型，不含 Cookie、令牌或请求头；导入任务默认保存为暂停态。",
-                        p,
+                        cx,
                     ))
                     .child(
                         line()
-                            .child(btn(
-                                "prefs-export-json",
-                                "导出任务 (JSON)",
-                                false,
-                                self.dark,
-                                cx,
-                                |s, _w, _cx| {
-                                    s.job(move |engine, ui| async move {
-                                        let Some(path) =
-                                            tokio::task::spawn_blocking(desktop::pick_json_save_blocking)
-                                                .await
-                                                .ok()
-                                                .flatten()
-                                        else {
-                                            return;
-                                        };
-                                        let res = migrate::export_tasks_json(&engine, &path).await;
-                                        ui.post(move |s, _w, _cx| match res {
-                                            Ok(n) => s.set_status(&format!("已导出 {n} 条任务到 JSON")),
-                                            Err(e) => s.set_status(&format!("导出失败：{e}")),
-                                        });
-                                    });
-                                },
-                            ))
-                            .child(btn(
-                                "prefs-import-json",
-                                "导入任务 (JSON)",
-                                false,
-                                self.dark,
-                                cx,
-                                |s, _w, cx| {
-                                    let raw_dir = s.dir.read(cx).value().trim().to_string();
-                                    let fallback_dir = if !raw_dir.is_empty()
-                                        && Path::new(&raw_dir).is_absolute()
-                                    {
-                                        raw_dir
-                                    } else {
-                                        default_dir()
+                            .child(btn("prefs-export-json", "导出任务 (JSON)", false, cx, |s, _w, _cx| {
+                                s.job(move |engine, ui| async move {
+                                    let Some(path) =
+                                        tokio::task::spawn_blocking(desktop::pick_json_save_blocking)
+                                            .await
+                                            .ok()
+                                            .flatten()
+                                    else {
+                                        return;
                                     };
-                                    s.job(move |engine, ui| async move {
-                                        let Some(path) =
-                                            tokio::task::spawn_blocking(desktop::pick_json_open_blocking)
-                                                .await
-                                                .ok()
-                                                .flatten()
-                                        else {
-                                            return;
-                                        };
-                                        let res = migrate::import_tasks_json(
-                                            &engine,
-                                            &path,
-                                            &fallback_dir,
-                                        )
-                                        .await;
-                                        ui.post(move |s, _w, _cx| match res {
-                                            Ok((imp, skip)) => {
-                                                s.resync();
-                                                s.set_status(&format!(
-                                                    "已导入 {imp} 条任务（暂停态），跳过 {skip} 条"
-                                                ));
-                                            }
-                                            Err(e) => s.set_status(&format!("导入失败：{e}")),
-                                        });
+                                    let res = migrate::export_tasks_json(&engine, &path).await;
+                                    ui.post(move |s, _w, _cx| match res {
+                                        Ok(n) => s.set_status(&format!("已导出 {n} 条任务到 JSON")),
+                                        Err(e) => s.set_status(&format!("导出失败：{e}")),
                                     });
-                                },
-                            )),
+                                });
+                            }))
+                            .child(btn("prefs-import-json", "导入任务 (JSON)", false, cx, |s, _w, cx| {
+                                let raw_dir = s.dir.read(cx).value().trim().to_string();
+                                let fallback_dir = if !raw_dir.is_empty()
+                                    && Path::new(&raw_dir).is_absolute()
+                                {
+                                    raw_dir
+                                } else {
+                                    default_dir()
+                                };
+                                s.job(move |engine, ui| async move {
+                                    let Some(path) =
+                                        tokio::task::spawn_blocking(desktop::pick_json_open_blocking)
+                                            .await
+                                            .ok()
+                                            .flatten()
+                                    else {
+                                        return;
+                                    };
+                                    let res = migrate::import_tasks_json(
+                                        &engine,
+                                        &path,
+                                        &fallback_dir,
+                                    )
+                                    .await;
+                                    ui.post(move |s, _w, _cx| match res {
+                                        Ok((imp, skip)) => {
+                                            s.resync();
+                                            s.set_status(&format!(
+                                                "已导入 {imp} 条任务（暂停态），跳过 {skip} 条"
+                                            ));
+                                        }
+                                        Err(e) => s.set_status(&format!("导入失败：{e}")),
+                                    });
+                                });
+                            })),
                     ),
             )
     }
 
-    fn about_tab(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn about_tab(&self, cx: &mut Context<Self>) -> GroupBox {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
         let check_lbl = if self.prefs.checking {
             "检查中..."
         } else {
             "检查最新稳定版"
         };
-        panel(p)
+        panel(cx)
             .child(
-                div()
+                Label::new("Anything Downloader")
                     .text_sm()
-                    .text_color(rgb(p.fg))
-                    .child("Anything Downloader"),
+                    .font_semibold()
+                    .text_color(fg),
             )
-            .child(lbl(
-                format!("当前版本：v{}", env!("CARGO_PKG_VERSION")),
-                p.muted,
-            ))
-            .child(lbl("开源仓库：CavinHuang/any-downloader", p.muted))
+            .child(
+                DescriptionList::horizontal()
+                    .bordered(false)
+                    .columns(1)
+                    .label_width(px(80.0))
+                    .small()
+                    .item("当前版本", format!("v{}", env!("CARGO_PKG_VERSION")), 1)
+                    .item("开源仓库", "CavinHuang/any-downloader", 1),
+            )
             .child(
                 line()
                     .child(
-                        btn(
-                            "prefs-check-release",
-                            check_lbl,
-                            true,
-                            self.dark,
-                            cx,
-                            |s, _w, _cx| s.check_release(),
-                        )
+                        btn("prefs-check-release", check_lbl, true, cx, |s, _w, _cx| {
+                            s.check_release()
+                        })
                         .icon(LucideIcon::RefreshCw)
                         .loading(self.prefs.checking),
                     )
-                    .child(lbl(self.prefs.latest.clone(), p.fg)),
+                    .child(
+                        Label::new(self.prefs.latest.clone())
+                            .text_xs()
+                            .text_color(fg),
+                    ),
             )
-            .child(lbl(
-                "仅手动查询 GitHub 最新稳定版本号，不执行自动下载或安装。",
-                p.muted,
-            ))
+            .child(
+                Label::new("仅手动查询 GitHub 最新稳定版本号，不执行自动下载或安装。")
+                    .text_xs()
+                    .text_color(muted),
+            )
     }
 }
 
@@ -925,10 +908,6 @@ fn parse_kb_to_bps(raw: &str) -> Result<u64, &'static str> {
         .parse::<u64>()
         .map(|kb| kb.saturating_mul(1024))
         .map_err(|_| "全局限速必须为非负整数（单位 KB/s）")
-}
-
-fn lbl(text: impl Into<SharedString>, color: u32) -> Div {
-    div().text_xs().text_color(rgb(color)).child(text.into())
 }
 
 fn default_dir() -> String {

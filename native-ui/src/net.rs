@@ -289,35 +289,39 @@ fn fmt_phase(p: &str) -> &str {
     }
 }
 
-fn kv_row(k: &str, v: &str, p: &Palette) -> Div {
-    line()
-        .child(
-            div()
-                .text_size(px(12.0))
-                .text_color(rgb(p.muted))
-                .child(format!("{k}：")),
-        )
-        .child(
-            div()
-                .font_family(MONO_FONT)
-                .text_size(px(12.0))
-                .text_color(rgb(p.fg))
-                .child(v.to_string()),
-        )
+fn net_desc_list(rows: &[(&str, String)]) -> DescriptionList {
+    let mut dl = DescriptionList::horizontal()
+        .bordered(false)
+        .columns(1)
+        .label_width(px(88.0))
+        .small();
+    for (k, v) in rows {
+        dl = dl.child(
+            DescriptionItem::new(k.to_string()).value(
+                div()
+                    .font_family(MONO_FONT)
+                    .text_size(px(12.0))
+                    .child(v.clone())
+                    .into_any_element(),
+            ),
+        );
+    }
+    dl
 }
 
 impl MainView {
     pub(super) fn live_network(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::of(self.dark);
-        let mut ip_card = panel(&p).child(
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let primary = cx.theme().primary;
+        let mut ip_card = panel(cx).child(
             line()
                 .justify_between()
                 .child(
-                    div()
+                    Label::new("网络环境与风险")
                         .text_size(px(14.0))
                         .font_semibold()
-                        .text_color(rgb(p.fg))
-                        .child("网络环境与风险"),
+                        .text_color(fg),
                 )
                 .child(
                     btn(
@@ -328,7 +332,6 @@ impl MainView {
                             "检测网络环境"
                         },
                         true,
-                        self.dark,
                         cx,
                         |s, _, _| s.net_detect_ip(),
                     )
@@ -340,24 +343,22 @@ impl MainView {
             ip_card = ip_card.child(Alert::error("net-ip-err", SharedString::from(err.clone())));
         }
         if let Some(r) = &self.net.ip_report {
-            for (k, v) in [
-                ("出口 IP", r.exit.as_str()),
-                ("直连 IP", r.direct.as_str()),
-                ("局域网 IP", r.lan.as_str()),
-                ("IPv6 地址", r.ipv6.as_str()),
-                ("DNS 出口", r.dns.as_str()),
-                ("当前代理", r.proxy.as_str()),
-                ("风险评估", r.risk.as_str()),
-            ] {
-                ip_card = ip_card.child(kv_row(k, v, &p));
-            }
+            ip_card = ip_card.child(net_desc_list(&[
+                ("出口 IP", r.exit.clone()),
+                ("直连 IP", r.direct.clone()),
+                ("局域网 IP", r.lan.clone()),
+                ("IPv6 地址", r.ipv6.clone()),
+                ("DNS 出口", r.dns.clone()),
+                ("当前代理", r.proxy.clone()),
+                ("风险评估", r.risk.clone()),
+            ]));
         } else {
             let hint = if self.net.ip_busy {
                 "正在检测出口 IP、DNS 与风险情报..."
             } else {
                 "尚未检测，点击按钮手动获取网络信息"
             };
-            ip_card = ip_card.child(div().text_xs().text_color(rgb(p.muted)).child(hint));
+            ip_card = ip_card.child(Label::new(hint).text_xs().text_color(muted));
         }
 
         let svc_btns: Vec<_> = SERVICES
@@ -368,22 +369,20 @@ impl MainView {
                     format!("net-svc-{i}"),
                     svc_label(name, &self.net.svcs[i]),
                     false,
-                    self.dark,
                     cx,
                     move |s, _, _| s.net_test_one(i),
                 )
             })
             .collect();
-        let svc_card = panel(&p)
+        let svc_card = panel(cx)
             .child(
                 line()
                     .justify_between()
                     .child(
-                        div()
+                        Label::new("服务连通性（点击单项可重测）")
                             .text_size(px(14.0))
                             .font_semibold()
-                            .text_color(rgb(p.fg))
-                            .child("服务连通性（点击单项可重测）"),
+                            .text_color(fg),
                     )
                     .child(
                         btn(
@@ -394,7 +393,6 @@ impl MainView {
                                 "全部检测"
                             },
                             true,
-                            self.dark,
                             cx,
                             |s, _, _| s.net_test_all(),
                         )
@@ -404,10 +402,9 @@ impl MainView {
             )
             .child(line().children(svc_btns))
             .child(
-                div()
+                Label::new("海外服务遵循代理策略，国内服务（腾讯/阿里/B站/Kimi）固定直连")
                     .text_xs()
-                    .text_color(rgb(p.muted))
-                    .child("海外服务遵循代理策略，国内服务（腾讯/阿里/B站/Kimi）固定直连"),
+                    .text_color(muted),
             );
 
         let speed_btn = if self.net.speed_busy {
@@ -419,118 +416,101 @@ impl MainView {
                     "取消测速"
                 },
                 true,
-                self.dark,
                 cx,
                 |s, _, _| s.net_cancel_speed(),
             )
-            .icon(LucideIcon::X)
+            .icon(LucideIcon::CircleStop)
             .loading(self.net.speed_canceling)
         } else {
-            btn(
-                "net-speed-start",
-                "开始测速",
-                true,
-                self.dark,
-                cx,
-                |s, _, _| s.net_start_speed(),
-            )
+            btn("net-speed-start", "开始测速", true, cx, |s, _, _| {
+                s.net_start_speed()
+            })
             .icon(LucideIcon::Gauge)
         };
-        let mut speed_card = panel(&p).child(
+        let mut speed_card = panel(cx).child(
             line()
                 .justify_between()
                 .child(
-                    div()
+                    Label::new("下载带宽测速")
                         .text_size(px(14.0))
                         .font_semibold()
-                        .text_color(rgb(p.fg))
-                        .child("下载带宽测速"),
+                        .text_color(fg),
                 )
                 .child(speed_btn),
         );
         if self.net.speed_busy {
             if let Some(pr) = &self.net.speed_prog {
-                speed_card = speed_card
-                    .child(kv_row(
+                speed_card = speed_card.child(net_desc_list(&[
+                    (
                         "进度",
-                        &format!(
+                        format!(
                             "{} · 节点 {} · 耗时 {}",
                             fmt_phase(&pr.phase),
                             pr.server,
                             fmt_secs(pr.elapsed_ms)
                         ),
-                        &p,
-                    ))
-                    .child(kv_row(
+                    ),
+                    (
                         "速率",
-                        &format!(
+                        format!(
                             "实时 {} · 平均 {} · 峰值 {}",
                             fmt_speed(pr.current_bps),
                             fmt_speed(pr.avg_bps),
                             fmt_speed(pr.peak_bps)
                         ),
-                        &p,
-                    ))
-                    .child(kv_row(
+                    ),
+                    (
                         "质量",
-                        &format!(
+                        format!(
                             "流量 {} · 延迟 {} · 抖动 {}",
                             fmt_bytes(pr.bytes),
                             fmt_ms(pr.latency_ms),
                             fmt_ms(pr.jitter_ms)
                         ),
-                        &p,
-                    ));
+                    ),
+                ]));
             } else {
                 speed_card = speed_card.child(
-                    div()
+                    Label::new("正在连接测速节点...")
                         .text_xs()
-                        .text_color(rgb(p.muted))
-                        .child("正在连接测速节点..."),
+                        .text_color(muted),
                 );
             }
         } else {
             if let Some(err) = &self.net.speed_err {
-                speed_card = speed_card.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(p.active_bar))
-                        .child(err.clone()),
-                );
+                speed_card =
+                    speed_card.child(Label::new(err.clone()).text_xs().text_color(primary));
             }
             if let Some(r) = &self.net.speed_res {
                 let st = if r.canceled { "已取消" } else { "已完成" };
-                speed_card = speed_card
-                    .child(kv_row(
+                speed_card = speed_card.child(net_desc_list(&[
+                    (
                         "结果",
-                        &format!("{st} · 节点 {} · 耗时 {}", r.server, fmt_secs(r.elapsed_ms)),
-                        &p,
-                    ))
-                    .child(kv_row(
+                        format!("{st} · 节点 {} · 耗时 {}", r.server, fmt_secs(r.elapsed_ms)),
+                    ),
+                    (
                         "速率",
-                        &format!(
+                        format!(
                             "平均 {} · 峰值 {} · 流量 {}",
                             fmt_speed(r.avg_bps),
                             fmt_speed(r.peak_bps),
                             fmt_bytes(r.bytes)
                         ),
-                        &p,
-                    ))
-                    .child(kv_row(
+                    ),
+                    (
                         "质量",
-                        &format!(
+                        format!(
                             "延迟 {} · 抖动 {}",
                             fmt_ms(r.latency_ms),
                             fmt_ms(r.jitter_ms)
                         ),
-                        &p,
-                    ));
+                    ),
+                ]));
             } else if self.net.speed_err.is_none() {
                 speed_card = speed_card.child(
-                    div()
+                    Label::new("点击“开始测速”执行多线程下载测速，可随时取消")
                         .text_xs()
-                        .text_color(rgb(p.muted))
-                        .child("点击“开始测速”执行多线程下载测速，可随时取消"),
+                        .text_color(muted),
                 );
             }
         }
@@ -546,7 +526,7 @@ impl MainView {
             "网络诊断",
             "按需手动检测出口环境、节点延迟与下载带宽，不自动发起网络请求",
             body,
-            &p,
+            cx,
         )
     }
 

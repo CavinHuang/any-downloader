@@ -56,7 +56,8 @@ impl State {
 
 impl MainView {
     pub(super) fn live_sniff(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::of(self.dark);
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
         let c = &self.capture;
         let subtitle = match (c.sniff_busy, c.inspect_busy) {
             (true, _) => "正在嗅探网页可下载资源...".to_string(),
@@ -64,15 +65,8 @@ impl MainView {
             _ => "网页媒体嗅探、m3u8/mpd 直链与 yt-dlp 格式/播放列表解析".to_string(),
         };
 
-        let mut input_box = panel(&p)
-            .child(
-                line().child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(field_input(&c.url_input, self.dark)),
-                ),
-            )
+        let mut input_box = panel(cx)
+            .child(line().child(div().flex_1().min_w_0().child(field_input(&c.url_input))))
             .child(
                 line()
                     .child(
@@ -84,7 +78,6 @@ impl MainView {
                                 "嗅探网页"
                             },
                             true,
-                            self.dark,
                             cx,
                             |s, _w, cx| s.start_sniff(cx),
                         )
@@ -100,7 +93,6 @@ impl MainView {
                                 "yt-dlp 探测"
                             },
                             false,
-                            self.dark,
                             cx,
                             |s, _w, cx| s.start_inspect(None, cx),
                         )
@@ -112,7 +104,6 @@ impl MainView {
                             "cap-btn-direct",
                             "直下 m3u8/mpd",
                             false,
-                            self.dark,
                             cx,
                             |s, _w, cx| match s.capture_input_url(cx) {
                                 Ok(url) => s.enqueue_capture(url, None, None, cx),
@@ -125,14 +116,9 @@ impl MainView {
                         .icon(LucideIcon::Download),
                     )
                     .child(
-                        btn(
-                            "cap-btn-clear",
-                            "清空结果",
-                            false,
-                            self.dark,
-                            cx,
-                            |s, _w, _cx| s.clear_capture(),
-                        )
+                        btn("cap-btn-clear", "清空结果", false, cx, |s, _w, _cx| {
+                            s.clear_capture()
+                        })
                         .icon(LucideIcon::Trash),
                     ),
             );
@@ -143,17 +129,16 @@ impl MainView {
 
         let mut body = div().flex().flex_col().gap_3().child(input_box);
         if !c.sniff_items.is_empty() || c.sniff_busy {
-            body = body.child(self.render_sniff_panel(&p, cx));
+            body = body.child(self.render_sniff_panel(cx));
         }
         if let Some(res) = &c.inspect_result {
-            body = body.child(self.render_inspect_panel(res, &p, cx));
+            body = body.child(self.render_inspect_panel(res, cx));
         } else if c.inspect_busy {
             body = body.child(
-                panel(&p).child(
-                    div()
+                panel(cx).child(
+                    Label::new("正在等待 yt-dlp 返回结果...")
                         .text_sm()
-                        .text_color(rgb(p.muted))
-                        .child("正在等待 yt-dlp 返回结果..."),
+                        .text_color(muted),
                 ),
             );
         }
@@ -163,53 +148,54 @@ impl MainView {
             && !c.inspect_busy
         {
             body = body.child(
-                panel(&p)
+                panel(cx)
                     .child(
-                        div()
+                        Label::new("使用说明")
                             .text_sm()
                             .font_semibold()
-                            .text_color(rgb(p.fg))
-                            .child("使用说明"),
+                            .text_color(fg),
                     )
                     .child(
-                        div().text_xs().text_color(rgb(p.muted)).child(
+                        Label::new(
                             "1. 嗅探网页：解析页面中的音视频、m3u8/mpd 与文件链接，下载时自动携带 Referer。\n\
                              2. 直下 m3u8/mpd：直接将流媒体清单或直链加入下载队列。\n\
                              3. yt-dlp 探测：解析单视频清晰度格式或播放列表条目，按需选择下载。",
-                        ),
+                        )
+                        .text_xs()
+                        .text_color(muted),
                     ),
             );
         }
 
-        live_page("资源嗅探与探测", &subtitle, body, &p)
+        live_page("资源嗅探与探测", &subtitle, body, cx)
     }
 
-    fn render_sniff_panel(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+    fn render_sniff_panel(&self, cx: &mut Context<Self>) -> GroupBox {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
         let c = &self.capture;
         let (cur, pages, start, end) = page_bounds(c.sniff_items.len(), c.sniff_page);
-        let mut box_div = panel(p).child(
+        let mut box_div = panel(cx).child(
             line()
                 .justify_between()
                 .child(
-                    div()
+                    Label::new(format!("网页嗅探结果（{} 条）", c.sniff_items.len()))
                         .text_sm()
                         .font_semibold()
-                        .text_color(rgb(p.fg))
-                        .child(format!("网页嗅探结果（{} 条）", c.sniff_items.len())),
+                        .text_color(fg),
                 )
                 .child(
-                    div()
+                    Label::new(truncate_text(&display_url(&c.sniff_source), 56))
                         .text_xs()
-                        .text_color(rgb(p.muted))
-                        .child(truncate_text(&display_url(&c.sniff_source), 56)),
+                        .text_color(muted),
                 ),
         );
         if c.sniff_items.is_empty() {
             return box_div.child(
-                div()
+                Label::new("正在拉取并解析网页内容...")
                     .text_xs()
-                    .text_color(rgb(p.muted))
-                    .child("正在拉取并解析网页内容..."),
+                    .text_color(muted),
             );
         }
         for (offset, item) in c.sniff_items[start..end].iter().enumerate() {
@@ -246,7 +232,7 @@ impl MainView {
                     .p_2()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(p.border))
+                    .border_color(border)
                     .child(
                         div()
                             .flex()
@@ -258,14 +244,14 @@ impl MainView {
                                 div()
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(p.fg))
+                                    .text_color(fg)
                                     .truncate()
                                     .child(title),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.5))
-                                    .text_color(rgb(p.muted))
+                                    .text_color(muted)
                                     .truncate()
                                     .child(meta),
                             ),
@@ -274,7 +260,6 @@ impl MainView {
                         format!("cap-sniff-dl-{idx}"),
                         "加入下载",
                         true,
-                        self.dark,
                         cx,
                         move |s, _w, cx| {
                             s.enqueue_capture(item_url.clone(), Some(referer.clone()), None, cx)
@@ -282,27 +267,22 @@ impl MainView {
                     )),
             );
         }
-        box_div.child(self.render_pager(true, cur, pages, c.sniff_items.len(), p, cx))
+        box_div.child(self.render_pager(true, cur, pages, c.sniff_items.len(), cx))
     }
 
-    fn render_inspect_panel(
-        &self,
-        res: &InspectResult,
-        p: &Palette,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn render_inspect_panel(&self, res: &InspectResult, cx: &mut Context<Self>) -> GroupBox {
         match res {
             InspectResult::Video {
                 title,
                 duration_sec,
                 formats,
                 ..
-            } => self.render_video_panel(title, *duration_sec, formats, p, cx),
+            } => self.render_video_panel(title, *duration_sec, formats, cx),
             InspectResult::Playlist {
                 title,
                 total_count,
                 entries,
-            } => self.render_playlist_panel(title, *total_count, entries, p, cx),
+            } => self.render_playlist_panel(title, *total_count, entries, cx),
         }
     }
 
@@ -311,9 +291,13 @@ impl MainView {
         title: &str,
         duration_sec: Option<f64>,
         formats: &[FormatOption],
-        p: &Palette,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> GroupBox {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let primary = cx.theme().primary;
+        let success = cx.theme().success;
         let c = &self.capture;
         let (cur, pages, start, end) = page_bounds(formats.len(), c.inspect_page);
         let url_for_sel = c.inspect_url.clone();
@@ -323,17 +307,11 @@ impl MainView {
         );
 
         let mut bar = line()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(p.done_bar))
-                    .child(selected_label),
-            )
+            .child(Label::new(selected_label).text_xs().text_color(success))
             .child(btn(
                 "cap-yt-dl-video",
                 "下载视频",
                 true,
-                self.dark,
                 cx,
                 move |s, _w, cx| {
                     let fmt = s.capture.selected_format.clone();
@@ -345,7 +323,6 @@ impl MainView {
                 "cap-yt-fmt-clear",
                 "恢复默认",
                 false,
-                self.dark,
                 cx,
                 |s, _w, _cx| {
                     s.capture.selected_format = None;
@@ -353,19 +330,22 @@ impl MainView {
             ));
         }
 
-        let mut box_div = panel(p)
+        let mut box_div = panel(cx)
             .child(
-                div()
+                Label::new(format!("视频探测：{}", truncate_text(title, 72)))
                     .text_sm()
                     .font_semibold()
-                    .text_color(rgb(p.fg))
-                    .child(format!("视频探测：{}", truncate_text(title, 72))),
+                    .text_color(fg),
             )
-            .child(div().text_xs().text_color(rgb(p.muted)).child(format!(
-                "时长：{} · 可选格式：{} 项",
-                format_duration(duration_sec),
-                formats.len()
-            )))
+            .child(
+                Label::new(format!(
+                    "时长：{} · 可选格式：{} 项",
+                    format_duration(duration_sec),
+                    formats.len()
+                ))
+                .text_xs()
+                .text_color(muted),
+            )
             .child(bar);
 
         for (offset, fmt) in formats[start..end].iter().enumerate() {
@@ -399,7 +379,7 @@ impl MainView {
                     .p_2()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(if selected { p.active_bar } else { p.border }))
+                    .border_color(if selected { primary } else { border })
                     .child(
                         div()
                             .flex()
@@ -411,14 +391,14 @@ impl MainView {
                                 div()
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(p.fg))
+                                    .text_color(fg)
                                     .truncate()
                                     .child(label),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.5))
-                                    .text_color(rgb(p.muted))
+                                    .text_color(muted)
                                     .truncate()
                                     .child(details.join(" · ")),
                             ),
@@ -429,7 +409,6 @@ impl MainView {
                                 format!("cap-fmt-sel-{idx}"),
                                 if selected { "已选" } else { "选择" },
                                 selected,
-                                self.dark,
                                 cx,
                                 move |s, _w, _cx| s.capture.selected_format = Some(fmt_sel.clone()),
                             ))
@@ -437,7 +416,6 @@ impl MainView {
                                 format!("cap-fmt-dl-{idx}"),
                                 "下载",
                                 false,
-                                self.dark,
                                 cx,
                                 move |s, _w, cx| {
                                     s.enqueue_capture(
@@ -451,7 +429,7 @@ impl MainView {
                     ),
             );
         }
-        box_div.child(self.render_pager(false, cur, pages, formats.len(), p, cx))
+        box_div.child(self.render_pager(false, cur, pages, formats.len(), cx))
     }
 
     fn render_playlist_panel(
@@ -459,35 +437,39 @@ impl MainView {
         title: &str,
         total_count: usize,
         entries: &[PlaylistEntry],
-        p: &Palette,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> GroupBox {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
         let (cur, pages, start, end) = page_bounds(entries.len(), self.capture.inspect_page);
         let page_urls: Vec<String> = entries[start..end].iter().map(|e| e.url.clone()).collect();
-        let mut box_div = panel(p)
+        let mut box_div = panel(cx)
             .child(
                 line()
                     .justify_between()
                     .child(
-                        div()
+                        Label::new(format!("播放列表：{}", truncate_text(title, 64)))
                             .text_sm()
                             .font_semibold()
-                            .text_color(rgb(p.fg))
-                            .child(format!("播放列表：{}", truncate_text(title, 64))),
+                            .text_color(fg),
                     )
                     .child(btn(
                         "cap-pl-dl-page",
                         format!("下载当前页（{}项）", page_urls.len()),
                         true,
-                        self.dark,
                         cx,
                         move |s, _w, cx| s.enqueue_playlist_page(page_urls.clone(), cx),
                     )),
             )
-            .child(div().text_xs().text_color(rgb(p.muted)).child(format!(
-                "总计 {total_count} 项，已载入 {} 项",
-                entries.len()
-            )));
+            .child(
+                Label::new(format!(
+                    "总计 {total_count} 项，已载入 {} 项",
+                    entries.len()
+                ))
+                .text_xs()
+                .text_color(muted),
+            );
 
         for (offset, entry) in entries[start..end].iter().enumerate() {
             let idx = start + offset;
@@ -502,7 +484,7 @@ impl MainView {
                     .p_2()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(p.border))
+                    .border_color(border)
                     .child(
                         div()
                             .flex()
@@ -514,14 +496,14 @@ impl MainView {
                                 div()
                                     .text_size(px(13.5))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(p.fg))
+                                    .text_color(fg)
                                     .truncate()
                                     .child(format!("#{}. {}", idx + 1, entry.title)),
                             )
                             .child(
                                 div()
                                     .text_size(px(11.5))
-                                    .text_color(rgb(p.muted))
+                                    .text_color(muted)
                                     .truncate()
                                     .child(format!(
                                         "时长：{}",
@@ -535,7 +517,6 @@ impl MainView {
                                 format!("cap-pl-ins-{idx}"),
                                 "选格式",
                                 false,
-                                self.dark,
                                 cx,
                                 move |s, _w, cx| s.start_inspect(Some(ins_url.clone()), cx),
                             ))
@@ -543,14 +524,13 @@ impl MainView {
                                 format!("cap-pl-dl-{idx}"),
                                 "下载",
                                 true,
-                                self.dark,
                                 cx,
                                 move |s, _w, cx| s.enqueue_capture(dl_url.clone(), None, None, cx),
                             )),
                     ),
             );
         }
-        box_div.child(self.render_pager(false, cur, pages, entries.len(), p, cx))
+        box_div.child(self.render_pager(false, cur, pages, entries.len(), cx))
     }
 
     fn render_pager(
@@ -559,15 +539,14 @@ impl MainView {
         cur: usize,
         pages: usize,
         total: usize,
-        p: &Palette,
         cx: &mut Context<Self>,
     ) -> Div {
+        let muted = cx.theme().muted_foreground;
         let prefix = if is_sniff { "cap-sniff" } else { "cap-ins" };
         let mut row = line().justify_between().child(
-            div()
+            Label::new(format!("第 {}/{pages} 页 · 共 {total} 项", cur + 1))
                 .text_xs()
-                .text_color(rgb(p.muted))
-                .child(format!("第 {}/{pages} 页 · 共 {total} 项", cur + 1)),
+                .text_color(muted),
         );
         let mut nav = line();
         if cur > 0 {
@@ -575,7 +554,6 @@ impl MainView {
                 format!("{prefix}-prev"),
                 "上一页",
                 false,
-                self.dark,
                 cx,
                 move |s, _w, _cx| {
                     let target = if is_sniff {
@@ -592,7 +570,6 @@ impl MainView {
                 format!("{prefix}-next"),
                 "下一页",
                 false,
-                self.dark,
                 cx,
                 move |s, _w, _cx| {
                     let target = if is_sniff {

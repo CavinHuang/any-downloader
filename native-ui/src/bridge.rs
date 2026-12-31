@@ -252,7 +252,9 @@ pub(crate) fn validate_batch(mut batch: BrowserBatch) -> Result<PendingBatch, St
 
 impl MainView {
     pub(super) fn live_extension(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::of(self.dark);
+        let fg = cx.theme().foreground;
+        let secondary = cx.theme().secondary_foreground;
+        let muted = cx.theme().muted_foreground;
         let running = self.bridge.server.is_some();
         let status = if running {
             "运行中"
@@ -276,30 +278,16 @@ impl MainView {
         let mut actions = line();
         if running || self.bridge.starting {
             actions = actions.child(
-                btn(
-                    "ext-stop",
-                    "停止桥接",
-                    false,
-                    self.dark,
-                    cx,
-                    |s, _, _| {
-                        s.stop_bridge();
-                    },
-                )
-                .icon(LucideIcon::X),
+                btn("ext-stop", "停止桥接", false, cx, |s, _, _| {
+                    s.stop_bridge();
+                })
+                .icon(LucideIcon::CircleStop),
             );
         } else {
             actions = actions.child(
-                btn(
-                    "ext-start",
-                    "启动桥接",
-                    true,
-                    self.dark,
-                    cx,
-                    |s, _, _| {
-                        s.start_bridge();
-                    },
-                )
+                btn("ext-start", "启动桥接", true, cx, |s, _, _| {
+                    s.start_bridge();
+                })
                 .icon(LucideIcon::Plug)
                 .loading(self.bridge.starting),
             );
@@ -307,58 +295,32 @@ impl MainView {
         if let Some(tok) = self.bridge.token.clone() {
             actions = actions
                 .child(
-                    btn(
-                        "ext-copy",
-                        "复制令牌",
-                        true,
-                        self.dark,
-                        cx,
-                        move |s, w, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(tok.clone()));
-                            s.notice = "已复制扩展令牌".into();
-                            toast("已复制扩展配对令牌", false, w, cx);
-                        },
-                    )
+                    btn("ext-copy", "复制令牌", true, cx, move |s, w, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(tok.clone()));
+                        s.notice = "已复制扩展令牌".into();
+                        toast("已复制扩展配对令牌", false, w, cx);
+                    })
                     .icon(LucideIcon::Copy),
                 )
                 .child(
-                    btn(
-                        "ext-reset-tok",
-                        "重置令牌",
-                        false,
-                        self.dark,
-                        cx,
-                        |s, _, _| s.reset_bridge_token(),
-                    )
+                    btn("ext-reset-tok", "重置令牌", false, cx, |s, _, _| {
+                        s.reset_bridge_token()
+                    })
                     .icon(LucideIcon::RotateCcw),
                 );
         }
         if running {
             actions = actions.child(
-                btn(
-                    "ext-refresh",
-                    "刷新嗅探",
-                    false,
-                    self.dark,
-                    cx,
-                    |s, _, _| {
-                        s.refresh_bridge();
-                    },
-                )
+                btn("ext-refresh", "刷新嗅探", false, cx, |s, _, _| {
+                    s.refresh_bridge();
+                })
                 .icon(LucideIcon::RefreshCw),
             );
             if !self.bridge.items.is_empty() {
                 actions = actions.child(
-                    btn(
-                        "ext-clear",
-                        "清空嗅探",
-                        false,
-                        self.dark,
-                        cx,
-                        |s, _, _| {
-                            s.clear_bridge_items();
-                        },
-                    )
+                    btn("ext-clear", "清空嗅探", false, cx, |s, _, _| {
+                        s.clear_bridge_items();
+                    })
                     .icon(LucideIcon::Trash),
                 );
             }
@@ -380,16 +342,15 @@ impl MainView {
         } else {
             Tag::secondary().small().child(status)
         };
-        let mut ctrl = panel(&p)
+        let mut ctrl = panel(cx)
             .child(
                 line()
                     .justify_between()
                     .child(
-                        div()
+                        Label::new("本地扩展 HTTP 桥接")
                             .text_size(px(14.0))
                             .font_semibold()
-                            .text_color(rgb(p.fg))
-                            .child("本地扩展 HTTP 桥接"),
+                            .text_color(fg),
                     )
                     .child(status_tag),
             )
@@ -397,13 +358,13 @@ impl MainView {
                 line()
                     .gap(px(6.0))
                     .text_size(px(12.0))
-                    .text_color(rgb(p.muted))
+                    .text_color(muted)
                     .child("仅监听")
                     .child(
                         div()
                             .font_family(MONO_FONT)
                             .text_size(px(12.0))
-                            .text_color(rgb(p.secondary))
+                            .text_color(secondary)
                             .child(format!("127.0.0.1:{DEFAULT_BRIDGE_PORT}")),
                     )
                     .child("· 令牌：")
@@ -411,17 +372,16 @@ impl MainView {
                         div()
                             .font_family(MONO_FONT)
                             .text_size(px(12.0))
-                            .text_color(rgb(p.secondary))
+                            .text_color(secondary)
                             .child(token_desc),
                     ),
             )
             .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(rgb(p.muted))
-                    .child(format!(
-                        "保存目录：{dir_label}（强制本地路径，禁用代理与后处理）"
-                    )),
+                Label::new(format!(
+                    "保存目录：{dir_label}（强制本地路径，禁用代理与后处理）"
+                ))
+                .text_size(px(12.0))
+                .text_color(muted),
             );
         if self.bridge.last_seen.is_some() {
             ctrl = ctrl.child(Alert::info("ext-seen", "已检测到扩展通信"));
@@ -433,25 +393,26 @@ impl MainView {
             .flex_col()
             .gap_3()
             .child(ctrl)
-            .child(self.render_pending_card(&p, cx))
-            .child(self.render_sniff_card(&p, running, cx));
-        live_page("浏览器扩展", "本地可选桥接 · 人工确认后写入", body, &p)
+            .child(self.render_pending_card(cx))
+            .child(self.render_sniff_card(running, cx));
+        live_page("浏览器扩展", "本地可选桥接 · 人工确认后写入", body, cx)
     }
 
-    fn render_pending_card(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let mut card = panel(p).child(
-            div()
+    fn render_pending_card(&self, cx: &mut Context<Self>) -> GroupBox {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let mut card = panel(cx).child(
+            Label::new(format!("待确认写入（{}）", self.bridge.pending.len()))
                 .text_size(px(14.0))
                 .font_semibold()
-                .text_color(rgb(p.fg))
-                .child(format!("待确认写入（{}）", self.bridge.pending.len())),
+                .text_color(fg),
         );
         if self.bridge.pending.is_empty() {
             return card.child(
-                div()
+                Label::new("暂无待确认批次；扩展推送任务前须在此核对文件名与来源主机。")
                     .text_xs()
-                    .text_color(rgb(p.muted))
-                    .child("暂无待确认批次；扩展推送任务前须在此核对文件名与来源主机。"),
+                    .text_color(muted),
             );
         }
         if !self.bridge.pending.is_empty() {
@@ -459,7 +420,6 @@ impl MainView {
                 "ext-open-confirm",
                 "打开确认弹窗",
                 true,
-                self.dark,
                 cx,
                 |s, _, cx| {
                     s.open_confirm_popup(cx);
@@ -476,32 +436,25 @@ impl MainView {
                 .p_2()
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(p.border))
+                .border_color(border)
                 .child(
-                    div()
-                        .text_xs()
-                        .font_semibold()
-                        .text_color(rgb(p.fg))
-                        .child(format!(
-                            "批次 #{bid} · 下载 {} / 文档 {}{tag}",
-                            batch.downloads.len(),
-                            batch.documents.len()
-                        )),
+                    Label::new(format!(
+                        "批次 #{bid} · 下载 {} / 文档 {}{tag}",
+                        batch.downloads.len(),
+                        batch.documents.len()
+                    ))
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(fg),
                 );
             for line_txt in batch.previews.iter().take(5) {
-                item_box = item_box.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(p.muted))
-                        .child(line_txt.clone()),
-                );
+                item_box = item_box.child(Label::new(line_txt.clone()).text_xs().text_color(muted));
             }
             if batch.previews.len() > 5 {
                 item_box = item_box.child(
-                    div()
+                    Label::new(format!("…其余 {} 项", batch.previews.len() - 5))
                         .text_xs()
-                        .text_color(rgb(p.muted))
-                        .child(format!("…其余 {} 项", batch.previews.len() - 5)),
+                        .text_color(muted),
                 );
             }
             item_box = item_box.child(
@@ -510,7 +463,6 @@ impl MainView {
                         format!("ext-ok-{bid}"),
                         "确认写入",
                         true,
-                        self.dark,
                         cx,
                         move |s, _, cx| {
                             s.confirm_batch(bid, cx);
@@ -520,7 +472,6 @@ impl MainView {
                         format!("ext-no-{bid}"),
                         "拒绝",
                         false,
-                        self.dark,
                         cx,
                         move |s, _, _| {
                             s.reject_batch(bid);
@@ -532,13 +483,15 @@ impl MainView {
         card
     }
 
-    fn render_sniff_card(&self, p: &Palette, running: bool, cx: &mut Context<Self>) -> Div {
-        let mut card = panel(p).child(
-            div()
+    fn render_sniff_card(&self, running: bool, cx: &mut Context<Self>) -> GroupBox {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let mut card = panel(cx).child(
+            Label::new(format!("嗅探列表（{}）", self.bridge.items.len()))
                 .text_sm()
                 .font_semibold()
-                .text_color(rgb(p.fg))
-                .child(format!("嗅探列表（{}）", self.bridge.items.len())),
+                .text_color(fg),
         );
         if self.bridge.items.is_empty() {
             let empty = if running {
@@ -546,7 +499,7 @@ impl MainView {
             } else {
                 "启动桥接并配置令牌后，可在此接收并添加扩展嗅探链接。"
             };
-            return card.child(div().text_xs().text_color(rgb(p.muted)).child(empty));
+            return card.child(Label::new(empty).text_xs().text_color(muted));
         }
         for (idx, item) in self.bridge.items.iter().enumerate() {
             let title = item
@@ -572,20 +525,18 @@ impl MainView {
                 .p_2()
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(p.border))
+                .border_color(border)
                 .child(
-                    div()
+                    Label::new(title.to_string())
                         .text_xs()
                         .font_semibold()
-                        .text_color(rgb(p.fg))
-                        .child(title.to_string()),
+                        .text_color(fg),
                 )
-                .child(div().text_xs().text_color(rgb(p.muted)).child(meta))
+                .child(Label::new(meta).text_xs().text_color(muted))
                 .child(line().child(btn(
                     format!("ext-add-{idx}"),
                     "添加下载",
                     true,
-                    self.dark,
                     cx,
                     move |s, _, cx| s.add_sniff_item(captured.clone(), cx),
                 )));

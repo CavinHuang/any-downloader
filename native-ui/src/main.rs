@@ -21,20 +21,25 @@ use service::{Action, Record, Service};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::base::animation::{EffectTransition, ease_out_cubic};
 use gpui_kit::component::{
-    ColorName, Disableable, Icon, Root, Sizable, Theme, ThemeMode, TitleBar, WindowExt,
+    ActiveTheme, ColorName, Disableable, Icon, Sizable, Theme, ThemeMode, ThemeRegistry, TitleBar,
+    WindowExt,
     alert::Alert,
-    button::{Button, ButtonVariants},
+    button::{Button, ButtonVariant, ButtonVariants},
     checkbox::Checkbox,
+    description_list::{DescriptionItem, DescriptionList},
     empty::{
         Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant,
         EmptyTitle,
     },
-    input::{Input, InputEvent, InputState},
+    form::{field, v_form},
+    group_box::{GroupBox, GroupBoxVariants},
+    input::{Input, InputEvent, InputState, NumberInput},
     kbd::Kbd,
+    label::Label,
     menu::{ContextMenuExt, PopupMenuItem},
     notification::Notification,
     progress::Progress,
-    scroll::ScrollableElement,
+    scroll::{ScrollableElement, Scrollbar},
     separator::Separator,
     sidebar::{
         Sidebar, SidebarCollapsible, SidebarFooter, SidebarGroup, SidebarMenu, SidebarMenuItem,
@@ -376,6 +381,7 @@ fn main() {
             .with_assets(gpui_kit::assets::AllAssets)
             .run(move |cx| {
                 gpui_kit::init(cx);
+                init_app_theme(cx, app_cfg.dark);
                 let main_win_id: Arc<Mutex<Option<WindowId>>> = Arc::new(Mutex::new(None));
                 let main_win_id_close = Arc::clone(&main_win_id);
                 cx.on_window_closed(move |cx, closed_id| {
@@ -411,9 +417,8 @@ fn main() {
                     }
                     append_log(&log_in_win, "window_opened");
                     window.set_window_title("Anything Downloader · 预览");
-                    apply_app_theme(win_cfg.dark, Some(window), cx);
-                    let view = cx.new(|cx| MainView::new(win_cfg.clone(), window, cx));
-                    cx.new(|cx| Root::new(view, window, cx))
+                    sync_titlebar_theme(window, win_cfg.dark);
+                    cx.new(|cx| MainView::new(win_cfg.clone(), window, cx))
                 });
                 let opened_in_task = Arc::clone(&opened_in_app);
                 let open_error_in_task = Arc::clone(&open_error_in_app);
@@ -453,5 +458,18 @@ fn main() {
         std::process::exit(1);
     } else {
         append_log(&log_path, "shutdown ok");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::ThemeSet;
+
+    #[test]
+    fn theme_json_parses_light_and_dark_defaults() {
+        let set: ThemeSet =
+            serde_json::from_str(include_str!("theme.json")).expect("theme.json must parse");
+        assert!(set.themes.iter().any(|t| t.name == "Anything Light"));
+        assert!(set.themes.iter().any(|t| t.name == "Anything Dark"));
     }
 }

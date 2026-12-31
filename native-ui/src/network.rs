@@ -137,67 +137,42 @@ const SERVICES: &[ServiceSpec] = &[
     },
 ];
 
-fn badge(text: impl Into<SharedString>, colors: (u32, u32)) -> Div {
-    div()
-        .flex_shrink_0()
-        .px_2()
-        .py(px(2.0))
-        .rounded_sm()
-        .text_xs()
-        .font_medium()
-        .bg(rgb(colors.0))
-        .text_color(rgb(colors.1))
-        .child(text.into())
+fn color_tag(text: impl Into<SharedString>, color: Option<ColorName>) -> Tag {
+    match color {
+        Some(name) => Tag::color(name).small().child(text.into()),
+        None => Tag::secondary().small().child(text.into()),
+    }
 }
 
-fn card(p: &Palette) -> Div {
-    div()
-        .flex_shrink_0()
-        .flex()
-        .flex_col()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(p.border))
-        .bg(rgb(p.card))
+fn kv_card(label: &'static str, value: String, cx: &App) -> Div {
+    let fg = cx.theme().foreground;
+    let muted = cx.theme().muted_foreground;
+    div().flex_1().min_w_0().child(
+        panel_box(cx)
+            .child(Label::new(label).text_xs().text_color(muted))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .child(value),
+            ),
+    )
 }
 
-fn notice_bar(text: &str, p: &Palette) -> Div {
-    div()
-        .flex_shrink_0()
-        .mx_4()
-        .mt_2()
-        .px_3()
-        .py_2()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(p.border))
-        .bg(rgb(p.active_badge.0))
-        .text_xs()
-        .text_color(rgb(p.active_badge.1))
-        .child(text.to_string())
-}
-
-fn kv_card(label: &'static str, value: String, p: &Palette) -> Div {
-    card(p)
-        .flex_1()
-        .min_w_0()
-        .px_3()
-        .py_2()
-        .gap_1()
-        .child(div().text_xs().text_color(rgb(p.muted)).child(label))
-        .child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .text_sm()
-                .font_medium()
-                .text_color(rgb(p.fg))
-                .child(value),
-        )
-}
-
-fn bar_row(label: &'static str, val: String, ratio: f32, bar_color: u32, p: &Palette) -> Div {
-    let fill = (ratio.clamp(0.0, 1.0) * 140.0).round();
+fn bar_row(
+    id: &'static str,
+    label: &'static str,
+    val: String,
+    ratio: f32,
+    bar_color: Hsla,
+    cx: &App,
+) -> Div {
+    let fg = cx.theme().foreground;
+    let muted = cx.theme().muted_foreground;
+    let pct = (ratio.clamp(0.0, 1.0) * 100.0).round();
     div()
         .flex_1()
         .min_w_0()
@@ -210,30 +185,15 @@ fn bar_row(label: &'static str, val: String, ratio: f32, bar_color: u32, p: &Pal
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .child(div().text_xs().text_color(rgb(p.muted)).child(label))
+                .child(Label::new(label).text_xs().text_color(muted))
                 .child(
-                    div()
+                    Label::new(val)
                         .text_xs()
-                        .font_semibold()
-                        .text_color(rgb(p.fg))
-                        .child(val),
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(fg),
                 ),
         )
-        .child(
-            div()
-                .w(px(140.0))
-                .h(px(6.0))
-                .rounded_full()
-                .bg(rgb(p.track))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h(px(6.0))
-                        .w(px(fill))
-                        .rounded_full()
-                        .bg(rgb(bar_color)),
-                ),
-        )
+        .child(Progress::new(id).value(pct).color(bar_color))
 }
 
 fn sample_service(
@@ -278,7 +238,11 @@ fn sample_speed(probe: usize, proxy_on: bool) -> (usize, usize, usize, usize) {
 
 impl MainView {
     pub(super) fn sniff(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::of(self.dark);
+        let bg = cx.theme().muted;
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let header_bg = cx.theme().title_bar;
         let active = self.flags[9];
         let media_on = self.flags[4];
         let toggle_btn = btn(
@@ -289,7 +253,6 @@ impl MainView {
                 "开启嗅探"
             },
             true,
-            self.dark,
             cx,
             |s, _, _| {
                 s.flags[9] = !s.flags[9];
@@ -308,7 +271,6 @@ impl MainView {
                 "媒体探测: 关"
             },
             false,
-            self.dark,
             cx,
             |s, _, _| {
                 s.flags[4] = !s.flags[4];
@@ -324,7 +286,7 @@ impl MainView {
             .enumerate()
             .filter(|(_, item)| media_on || !item.media)
             .collect();
-        let mut list = card(&p);
+        let mut list = panel_box(cx);
         for (row_idx, (idx, item)) in visible.iter().enumerate() {
             let name = item.name;
             let url = item.url;
@@ -332,7 +294,6 @@ impl MainView {
                 SharedString::from(format!("sniff-use-{idx}")),
                 "放入新建",
                 true,
-                self.dark,
                 cx,
                 move |s, window, cx| {
                     s.link.update(cx, |i, cx| i.set_value(url, window, cx));
@@ -344,7 +305,6 @@ impl MainView {
                 SharedString::from(format!("sniff-queue-{idx}")),
                 "加入排队",
                 false,
-                self.dark,
                 cx,
                 move |s, _, _| {
                     s.tasks.push(Item {
@@ -363,10 +323,9 @@ impl MainView {
                 .items_center()
                 .justify_between()
                 .gap_3()
-                .px_3()
                 .py_2();
             if row_idx > 0 {
-                row = row.border_t_1().border_color(rgb(p.border));
+                row = row.border_t_1().border_color(border);
             }
             let info = div()
                 .flex_1()
@@ -383,34 +342,21 @@ impl MainView {
                         .child(
                             div()
                                 .min_w_0()
-                                .overflow_hidden()
+                                .truncate()
                                 .text_sm()
-                                .font_medium()
-                                .text_color(rgb(p.fg))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(fg)
                                 .child(name),
                         )
-                        .child(badge(
-                            item.kind,
-                            if item.media {
-                                p.active_badge
-                            } else {
-                                p.idle_badge
-                            },
-                        ))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_xs()
-                                .text_color(rgb(p.muted))
-                                .child(item.size),
-                        ),
+                        .child(color_tag(item.kind, item.media.then_some(ColorName::Blue)))
+                        .child(Label::new(item.size).text_xs().text_color(muted)),
                 )
                 .child(
                     div()
                         .min_w_0()
-                        .overflow_hidden()
+                        .truncate()
                         .text_xs()
-                        .text_color(rgb(p.muted))
+                        .text_color(muted)
                         .child(url),
                 );
             list = list.child(
@@ -443,8 +389,8 @@ impl MainView {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .bg(rgb(p.bg))
-            .text_color(rgb(p.fg))
+            .bg(bg)
+            .text_color(fg)
             .child(
                 div()
                     .flex_shrink_0()
@@ -455,21 +401,26 @@ impl MainView {
                     .px_4()
                     .py_3()
                     .border_b_1()
-                    .border_color(rgb(p.border))
-                    .bg(rgb(p.header))
+                    .border_color(border)
+                    .bg(header_bg)
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().text_lg().font_semibold().child("资源嗅探"))
-                            .child(badge(
+                            .child(
+                                Label::new("资源嗅探")
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(fg),
+                            )
+                            .child(color_tag(
                                 if active {
                                     "运行中 · 样例"
                                 } else {
                                     "已暂停"
                                 },
-                                if active { p.done_badge } else { p.idle_badge },
+                                active.then_some(ColorName::Green),
                             )),
                     )
                     .child(
@@ -483,42 +434,39 @@ impl MainView {
                     ),
             );
         if !self.notice.is_empty() {
-            root = root.child(notice_bar(&self.notice, &p));
+            root = root.child(div().flex_shrink_0().mx_4().mt_2().child(Alert::info(
+                "sniff-notice",
+                SharedString::from(self.notice.clone()),
+            )));
         }
         root.child(
             div()
                 .id("sniff-scroll")
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .overflow_y_scrollbar()
                 .p_4()
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(
-                    card(&p)
-                        .px_3()
-                        .py_2()
-                        .child(div().text_xs().text_color(rgb(p.muted)).child(status_text)),
-                )
+                .child(panel_box(cx).child(Label::new(status_text).text_xs().text_color(muted)))
                 .child(list),
         )
         .into_any_element()
     }
 
     pub(super) fn network(&self, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::of(self.dark);
+        let bg = cx.theme().muted;
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let header_bg = cx.theme().title_bar;
+        let primary = cx.theme().primary;
+        let success = cx.theme().success;
         let probe = self.probe;
         let proxy_on = self.flags[3];
         let proxy_val = self.proxy.read(cx).value().to_string();
-        let cfg_btn = btn(
-            "net-cfg",
-            "代理设置",
-            false,
-            self.dark,
-            cx,
-            |s, _, _| s.go(5),
-        );
+        let cfg_btn = btn("net-cfg", "代理设置", false, cx, |s, _, _| s.go(5));
         let mut header_actions = div()
             .flex_shrink_0()
             .flex()
@@ -530,7 +478,6 @@ impl MainView {
                 "net-start",
                 "开始样例诊断",
                 true,
-                self.dark,
                 cx,
                 |s, _, _| {
                     s.probe = 1;
@@ -541,33 +488,19 @@ impl MainView {
             ));
         } else {
             header_actions = header_actions
-                .child(btn(
-                    "net-clear",
-                    "清空报告",
-                    false,
-                    self.dark,
-                    cx,
-                    |s, _, _| {
-                        s.probe = 0;
-                        s.service_rounds = [0; 12];
-                        s.speed_round = 0;
-                        s.notice = "已清空诊断样例报告".into();
-                    },
-                ))
-                .child(btn(
-                    "net-rerun",
-                    "重新诊断",
-                    true,
-                    self.dark,
-                    cx,
-                    |s, _, _| {
-                        let next = s.probe.saturating_add(1);
-                        s.probe = next;
-                        s.service_rounds = [0; 12];
-                        s.speed_round = 0;
-                        s.notice = format!("已刷新第 {next} 轮离线样例诊断报告（未联网）");
-                    },
-                ));
+                .child(btn("net-clear", "清空报告", false, cx, |s, _, _| {
+                    s.probe = 0;
+                    s.service_rounds = [0; 12];
+                    s.speed_round = 0;
+                    s.notice = "已清空诊断样例报告".into();
+                }))
+                .child(btn("net-rerun", "重新诊断", true, cx, |s, _, _| {
+                    let next = s.probe.saturating_add(1);
+                    s.probe = next;
+                    s.service_rounds = [0; 12];
+                    s.speed_round = 0;
+                    s.notice = format!("已刷新第 {next} 轮离线样例诊断报告（未联网）");
+                }));
         }
         let mut root = div()
             .flex()
@@ -575,8 +508,8 @@ impl MainView {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .bg(rgb(p.bg))
-            .text_color(rgb(p.fg))
+            .bg(bg)
+            .text_color(fg)
             .child(
                 div()
                     .flex_shrink_0()
@@ -587,37 +520,41 @@ impl MainView {
                     .px_4()
                     .py_3()
                     .border_b_1()
-                    .border_color(rgb(p.border))
-                    .bg(rgb(p.header))
+                    .border_color(border)
+                    .bg(header_bg)
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().text_lg().font_semibold().child("网络诊断"))
-                            .child(badge(
+                            .child(
+                                Label::new("网络诊断")
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(fg),
+                            )
+                            .child(color_tag(
                                 if probe == 0 {
                                     "待启动 · 离线演示".into()
                                 } else {
                                     format!("样例报告 #{probe}")
                                 },
-                                if probe == 0 {
-                                    p.idle_badge
-                                } else {
-                                    p.active_badge
-                                },
+                                (probe > 0).then_some(ColorName::Blue),
                             )),
                     )
                     .child(header_actions),
             );
         if !self.notice.is_empty() {
-            root = root.child(notice_bar(&self.notice, &p));
+            root = root.child(div().flex_shrink_0().mx_4().mt_2().child(Alert::info(
+                "net-notice",
+                SharedString::from(self.notice.clone()),
+            )));
         }
         let mut body = div()
             .id("net-scroll")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .p_4()
             .flex()
             .flex_col()
@@ -627,7 +564,6 @@ impl MainView {
                 "net-empty-start",
                 "立即生成样例报告",
                 true,
-                self.dark,
                 cx,
                 |s, _, _| {
                     s.probe = 1;
@@ -637,11 +573,18 @@ impl MainView {
                 },
             );
             body = body.child(
-                card(&p)
-                    .p_4()
-                    .gap_3()
-                    .child(div().text_base().font_semibold().child("尚未运行网络诊断"))
-                    .child(div().text_sm().text_color(rgb(p.muted)).child("点击按钮展示明确标记的离线样例报告：包含 6 项 IP/DNS/代理信息、风险评分、12 项国内外与 AI 服务连通性分组（支持单独重测）以及测速示例。全程仅使用 RFC 文档保留地址，不发起真实网络请求。"))
+                panel_box(cx)
+                    .child(
+                        Label::new("尚未运行网络诊断")
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(fg),
+                    )
+                    .child(
+                        div().text_sm().text_color(muted).child(
+                            "点击按钮展示明确标记的离线样例报告：包含 6 项 IP/DNS/代理信息、风险评分、12 项国内外与 AI 服务连通性分组（支持单独重测）以及测速示例。全程仅使用 RFC 文档保留地址，不发起真实网络请求。",
+                        ),
+                    )
                     .child(div().flex().items_center().gap_2().child(start_btn)),
             );
             return root.child(body).into_any_element();
@@ -662,12 +605,12 @@ impl MainView {
         let slow_n = results.iter().filter(|r| r.2 == 1).count();
         let fail_n = results.iter().filter(|r| r.2 == 2).count();
         let score = 100usize.saturating_sub(slow_n * 4 + fail_n * 12).max(40);
-        let (risk_lbl, risk_badge, risk_bar) = if fail_n == 0 && slow_n <= 2 {
-            ("低风险 · 样例", p.done_badge, p.done_bar)
+        let (risk_lbl, risk_tag, risk_bar) = if fail_n == 0 && slow_n <= 2 {
+            ("低风险 · 样例", Some(ColorName::Green), success)
         } else if fail_n <= 1 {
-            ("中风险 · 样例", p.active_badge, p.active_bar)
+            ("中风险 · 样例", Some(ColorName::Blue), primary)
         } else {
-            ("需关注 · 样例", p.idle_badge, p.idle_bar)
+            ("需关注 · 样例", Some(ColorName::Amber), cx.theme().warning)
         };
         let ip_last = [24, 48, 72][probe % 3];
         let proxy_desc = if !proxy_on {
@@ -677,34 +620,44 @@ impl MainView {
         } else {
             format!("系统代理 · {}", proxy_val.trim())
         };
-        let score_fill = ((score as f32 / 100.0) * 140.0).round();
-        let score_card = card(&p).px_3().py_3().gap_2().child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().text_base().font_semibold().child(format!("健康评分 {score} / 100")))
-                        .child(badge(risk_lbl, risk_badge)),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .w(px(140.0))
-                        .h(px(6.0))
-                        .rounded_full()
-                        .bg(rgb(p.track))
-                        .overflow_hidden()
-                        .child(div().h(px(6.0)).w(px(score_fill)).rounded_full().bg(rgb(risk_bar))),
-                ),
-        ).child(div().text_xs().text_color(rgb(p.muted)).child(format!(
-            "离线样例报告（未联网）· 正常 {ok_n} 项 · 较慢 {slow_n} 项 · 受限 {fail_n} 项 · 全部采用文档保留地址"
-        )));
+        let score_card = panel_box(cx)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Label::new(format!("健康评分 {score} / 100"))
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(fg),
+                            )
+                            .child(color_tag(risk_lbl, risk_tag)),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .w(px(140.0))
+                            .child(
+                                Progress::new("net-score-prog")
+                                    .value(score as f32)
+                                    .color(risk_bar),
+                            ),
+                    ),
+            )
+            .child(
+                Label::new(format!(
+                    "离线样例报告（未联网）· 正常 {ok_n} 项 · 较慢 {slow_n} 项 · 受限 {fail_n} 项 · 全部采用文档保留地址"
+                ))
+                .text_xs()
+                .text_color(muted),
+            );
         let info_row1 = div()
             .flex_shrink_0()
             .flex()
@@ -712,52 +665,42 @@ impl MainView {
             .child(kv_card(
                 "出口 IPv4 (RFC 5737)",
                 format!("198.51.100.{ip_last}"),
-                &p,
+                cx,
             ))
             .child(kv_card(
                 "出口 IPv6 (RFC 3849)",
                 format!("2001:db8::{ip_last}"),
-                &p,
+                cx,
             ))
             .child(kv_card(
                 "归属 ASN (RFC 5398)",
                 "AS64500 · 示例网络".into(),
-                &p,
+                cx,
             ));
         let info_row2 = div()
             .flex_shrink_0()
             .flex()
             .gap_2()
-            .child(kv_card("首选 DNS (样例)", "203.0.113.53 · DoH".into(), &p))
-            .child(kv_card("代理通道", proxy_desc, &p))
-            .child(kv_card("协议与 MTU", "IPv4/IPv6 · MTU 1500".into(), &p));
+            .child(kv_card("首选 DNS (样例)", "203.0.113.53 · DoH".into(), cx))
+            .child(kv_card("代理通道", proxy_desc, cx))
+            .child(kv_card("协议与 MTU", "IPv4/IPv6 · MTU 1500".into(), cx));
         let (down, up, jitter, loss) =
             sample_speed(probe.saturating_add(self.speed_round), proxy_on);
-        let speed_btn = btn(
-            "net-speed",
-            "重测速率",
-            false,
-            self.dark,
-            cx,
-            |s, _, _| {
-                s.speed_round = s.speed_round.saturating_add(1);
-                let next = s.probe.saturating_add(s.speed_round);
-                let (d, u, j, _) = sample_speed(next, s.flags[3]);
-                s.notice = format!(
-                    "测速样例已更新（轮次 #{next}）：下行 {}.{} MB/s · 上行 {}.{} MB/s · 抖动 {}.{} ms",
-                    d / 10,
-                    d % 10,
-                    u / 10,
-                    u % 10,
-                    j / 10,
-                    j % 10
-                );
-            },
-        );
-        let speed_card = card(&p)
-            .px_3()
-            .py_3()
-            .gap_2()
+        let speed_btn = btn("net-speed", "重测速率", false, cx, |s, _, _| {
+            s.speed_round = s.speed_round.saturating_add(1);
+            let next = s.probe.saturating_add(s.speed_round);
+            let (d, u, j, _) = sample_speed(next, s.flags[3]);
+            s.notice = format!(
+                "测速样例已更新（轮次 #{next}）：下行 {}.{} MB/s · 上行 {}.{} MB/s · 抖动 {}.{} ms",
+                d / 10,
+                d % 10,
+                u / 10,
+                u % 10,
+                j / 10,
+                j % 10
+            );
+        });
+        let speed_card = panel_box(cx)
             .child(
                 div()
                     .flex()
@@ -765,10 +708,10 @@ impl MainView {
                     .justify_between()
                     .gap_2()
                     .child(
-                        div()
+                        Label::new("测速示例 · speed.example.net (203.0.113.80)")
                             .text_sm()
-                            .font_semibold()
-                            .child("测速示例 · speed.example.net (203.0.113.80)"),
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(fg),
                     )
                     .child(speed_btn),
             )
@@ -777,18 +720,20 @@ impl MainView {
                     .flex()
                     .gap_3()
                     .child(bar_row(
+                        "net-speed-down",
                         "下行速率",
                         format!("{}.{} MB/s", down / 10, down % 10),
                         down as f32 / 1000.0,
-                        p.active_bar,
-                        &p,
+                        primary,
+                        cx,
                     ))
                     .child(bar_row(
+                        "net-speed-up",
                         "上行速率",
                         format!("{}.{} MB/s", up / 10, up % 10),
                         up as f32 / 500.0,
-                        p.done_bar,
-                        &p,
+                        success,
+                        cx,
                     ))
                     .child(
                         div()
@@ -797,21 +742,19 @@ impl MainView {
                             .flex()
                             .flex_col()
                             .gap_1()
+                            .child(Label::new("抖动 / 丢包").text_xs().text_color(muted))
                             .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(p.muted))
-                                    .child("抖动 / 丢包"),
-                            )
-                            .child(div().text_xs().font_semibold().text_color(rgb(p.fg)).child(
-                                format!(
+                                Label::new(format!(
                                     "{}.{} ms / {}.{}%",
                                     jitter / 10,
                                     jitter % 10,
                                     loss / 10,
                                     loss % 10
-                                ),
-                            )),
+                                ))
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(fg),
+                            ),
                     ),
             );
         body = body
@@ -820,34 +763,26 @@ impl MainView {
             .child(info_row2)
             .child(speed_card);
         for (gid, gname) in GROUPS.iter().enumerate() {
-            let mut group_card = card(&p).child(
+            let mut group_card = panel_box(cx).child(
                 div()
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px_3()
-                    .py_2()
-                    .bg(rgb(p.header))
                     .child(
-                        div()
+                        Label::new(format!("{gname} (4)"))
                             .text_sm()
-                            .font_semibold()
-                            .child(format!("{gname} (4)")),
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(fg),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(p.muted))
-                            .child("点击单测切换样例"),
-                    ),
+                    .child(Label::new("点击单测切换样例").text_xs().text_color(muted)),
             );
             for (idx, spec) in SERVICES.iter().enumerate().filter(|(_, s)| s.group == gid) {
                 let (ms, lbl, tier) = results[idx];
-                let colors = match tier {
-                    0 => p.done_badge,
-                    1 => p.active_badge,
-                    _ => p.idle_badge,
+                let tag_color = match tier {
+                    0 => Some(ColorName::Green),
+                    1 => Some(ColorName::Blue),
+                    _ => None,
                 };
                 let sname = spec.name;
                 let base = spec.base_ms;
@@ -855,7 +790,6 @@ impl MainView {
                     SharedString::from(format!("net-retest-{idx}")),
                     "重测",
                     false,
-                    self.dark,
                     cx,
                     move |s, _, _| {
                         s.service_rounds[idx] = s.service_rounds[idx].saturating_add(1);
@@ -877,10 +811,9 @@ impl MainView {
                         .items_center()
                         .justify_between()
                         .gap_2()
-                        .px_3()
                         .py_2()
                         .border_t_1()
-                        .border_color(rgb(p.border))
+                        .border_color(border)
                         .child(
                             div()
                                 .flex_1()
@@ -889,18 +822,17 @@ impl MainView {
                                 .items_center()
                                 .gap_2()
                                 .child(
-                                    div()
+                                    Label::new(spec.name)
                                         .text_sm()
-                                        .font_medium()
-                                        .text_color(rgb(p.fg))
-                                        .child(spec.name),
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(fg),
                                 )
                                 .child(
                                     div()
                                         .min_w_0()
-                                        .overflow_hidden()
+                                        .truncate()
                                         .text_xs()
-                                        .text_color(rgb(p.muted))
+                                        .text_color(muted)
                                         .child(spec.host),
                                 ),
                         )
@@ -910,14 +842,17 @@ impl MainView {
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .child(badge(lbl, colors))
-                                .child(div().w(px(58.0)).text_xs().text_color(rgb(p.muted)).child(
-                                    if ms == 0 {
+                                .child(color_tag(lbl, tag_color))
+                                .child(
+                                    Label::new(if ms == 0 {
                                         "--".into()
                                     } else {
                                         format!("{ms} ms")
-                                    },
-                                ))
+                                    })
+                                    .w(px(58.0))
+                                    .text_xs()
+                                    .text_color(muted),
+                                )
                                 .child(retest),
                         ),
                 );

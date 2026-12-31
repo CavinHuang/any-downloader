@@ -190,10 +190,11 @@ impl State {
     }
 
     pub(super) fn sync_theme(&mut self, dark: bool, cx: &mut App) {
+        apply_app_theme(dark, None, cx);
         if let Some(h) = &self.confirm {
             let view = h.view.clone();
             let _ = h.window.update(cx, |_, w, cx| {
-                apply_app_theme(dark, Some(w), cx);
+                sync_titlebar_theme(w, dark);
                 view.update(cx, |v, cx| {
                     v.dark = dark;
                     cx.notify();
@@ -203,7 +204,7 @@ impl State {
         if let Some(h) = &self.progress {
             let view = h.view.clone();
             let _ = h.window.update(cx, |_, w, cx| {
-                apply_app_theme(dark, Some(w), cx);
+                sync_titlebar_theme(w, dark);
                 view.update(cx, |v, cx| {
                     v.dark = dark;
                     cx.notify();
@@ -235,7 +236,6 @@ fn popup_btn(
     label: impl Into<SharedString>,
     primary: bool,
     disabled: bool,
-    _dark: bool,
     action: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Button {
     let b = Button::new(ElementId::Name(id.into()))
@@ -328,7 +328,7 @@ impl ConfirmPopup {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        apply_app_theme(dark, Some(w), cx);
+        sync_titlebar_theme(w, dark);
         w.set_window_title("确认下载 · Anything Downloader");
         desktop::show_window_raw(w);
 
@@ -581,8 +581,12 @@ impl ConfirmPopup {
 
 impl Render for ConfirmPopup {
     fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::of(self.dark);
-        let dark = self.dark;
+        let bg = cx.theme().muted;
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let header_bg = cx.theme().title_bar;
+        let warn_fg = cx.theme().warning;
         let view = cx.entity().clone();
         let view_probe = view.clone();
         let view_pick = view.clone();
@@ -597,9 +601,9 @@ impl Render for ConfirmPopup {
             .gap_2()
             .px_4()
             .py_3()
-            .bg(rgb(p.header))
+            .bg(header_bg)
             .border_b_1()
-            .border_color(rgb(p.border))
+            .border_color(border)
             .flex_shrink_0()
             .child(
                 div()
@@ -607,33 +611,24 @@ impl Render for ConfirmPopup {
                     .flex_col()
                     .gap(px(2.0))
                     .child(
-                        div()
+                        Label::new("确认下载")
                             .text_size(px(17.0))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.fg))
-                            .child("确认下载"),
+                            .text_color(fg),
                     )
                     .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(rgb(p.muted))
-                            .child(format!(
-                                "来自浏览器扩展 · {} 项待确认（强制本地保存，禁用代理与后处理）",
-                                self.previews.len()
-                            )),
+                        Label::new(format!(
+                            "来自浏览器扩展 · {} 项待确认（强制本地保存，禁用代理与后处理）",
+                            self.previews.len()
+                        ))
+                        .text_size(px(12.0))
+                        .text_color(muted),
                     ),
             );
         if self.queue_len > 1 {
             header = header.child(
-                div()
-                    .px_2()
-                    .py(px(2.0))
-                    .rounded(px(10.0))
-                    .bg(rgb(p.active_badge.0))
-                    .text_color(rgb(p.active_badge.1))
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .flex_shrink_0()
+                Tag::color(ColorName::Blue)
+                    .small()
                     .child(format!("队列 1 / {}", self.queue_len)),
             );
         }
@@ -648,7 +643,7 @@ impl Render for ConfirmPopup {
             .gap_3();
 
         if self.single {
-            let mut file_card = panel(&p);
+            let mut file_card = panel(cx);
             let title = self
                 .previews
                 .first()
@@ -659,14 +654,14 @@ impl Render for ConfirmPopup {
                     div()
                         .text_size(px(13.5))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.fg))
+                        .text_color(fg)
                         .truncate()
                         .child(title),
                 )
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(p.muted))
+                        .text_color(muted)
                         .truncate()
                         .child(short_url(&self.source_url)),
                 );
@@ -682,7 +677,6 @@ impl Render for ConfirmPopup {
                         },
                         false,
                         self.probing || self.submitting,
-                        dark,
                         move |_, cx| {
                             view_probe.update(cx, |v, cx| v.start_probe(cx));
                         },
@@ -711,36 +705,38 @@ impl Render for ConfirmPopup {
                             Tag::secondary().small().child(resume_txt)
                         });
                 } else if let Some(err) = &self.probe_err {
-                    probe_row = probe_row
-                        .child(div().text_xs().text_color(rgb(0xf59e0b)).child(err.clone()));
+                    probe_row =
+                        probe_row.child(Label::new(err.clone()).text_xs().text_color(warn_fg));
                 } else {
                     probe_row = probe_row.child(
-                        div()
+                        Label::new("按需发送 HEAD/Range 查询文件大小与续传能力")
                             .text_xs()
-                            .text_color(rgb(p.muted))
-                            .child("按需发送 HEAD/Range 查询文件大小与续传能力"),
+                            .text_color(muted),
                     );
                 }
                 file_card = file_card.child(probe_row);
             }
             body = body.child(file_card).child(
-                panel(&p)
-                    .child(field_label("文件名（可修改）", &p))
-                    .child(field_input(&self.name_in, dark)),
+                panel(cx).child(
+                    v_form().child(
+                        field()
+                            .label("文件名（可修改）")
+                            .child(field_input(&self.name_in)),
+                    ),
+                ),
             );
         } else {
-            let mut list_card = panel(&p).child(
-                div()
+            let mut list_card = panel(cx).child(
+                Label::new(format!("待添加条目（{}）", self.previews.len()))
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.fg))
-                    .child(format!("待添加条目（{}）", self.previews.len())),
+                    .text_color(fg),
             );
             for item in &self.previews {
                 list_card = list_card.child(
                     div()
                         .text_xs()
-                        .text_color(rgb(p.muted))
+                        .text_color(muted)
                         .truncate()
                         .child(item.clone()),
                 );
@@ -749,27 +745,25 @@ impl Render for ConfirmPopup {
         }
 
         body = body.child(
-            panel(&p).child(field_label("保存目录", &p)).child(
-                line()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(field_input(&self.dir_in, dark)),
-                    )
-                    .children(cfg!(target_os = "windows").then(|| {
-                        popup_btn(
-                            "cp-pick-dir",
-                            "浏览...",
-                            false,
-                            self.submitting,
-                            dark,
-                            move |_, cx| {
-                                view_pick.update(cx, |v, cx| v.pick_dir(cx));
-                            },
-                        )
-                        .icon(LucideIcon::FolderOpen)
-                    })),
+            panel(cx).child(
+                v_form().child(
+                    field().label("保存目录").child(
+                        line()
+                            .child(div().flex_1().min_w_0().child(path_input(&self.dir_in)))
+                            .children(cfg!(target_os = "windows").then(|| {
+                                popup_btn(
+                                    "cp-pick-dir",
+                                    "浏览...",
+                                    false,
+                                    self.submitting,
+                                    move |_, cx| {
+                                        view_pick.update(cx, |v, cx| v.pick_dir(cx));
+                                    },
+                                )
+                                .icon(LucideIcon::FolderOpen)
+                            })),
+                    ),
+                ),
             ),
         );
 
@@ -785,7 +779,6 @@ impl Render for ConfirmPopup {
                     "稍后下载",
                     false,
                     self.submitting,
-                    dark,
                     move |w, cx| {
                         view_later.update(cx, |v, cx| v.submit(true, w, cx));
                     },
@@ -803,7 +796,6 @@ impl Render for ConfirmPopup {
                 },
                 true,
                 self.submitting,
-                dark,
                 move |w, cx| {
                     view_go.update(cx, |v, cx| v.submit(false, w, cx));
                 },
@@ -819,9 +811,9 @@ impl Render for ConfirmPopup {
             .gap_2()
             .px_4()
             .py_3()
-            .bg(rgb(p.header))
+            .bg(header_bg)
             .border_t_1()
-            .border_color(rgb(p.border))
+            .border_color(border)
             .flex_shrink_0()
             .child(
                 popup_btn(
@@ -829,7 +821,6 @@ impl Render for ConfirmPopup {
                     "取消",
                     false,
                     self.submitting,
-                    dark,
                     move |w, cx| {
                         view_cancel.update(cx, |v, cx| v.cancel(w, cx));
                     },
@@ -845,11 +836,10 @@ impl Render for ConfirmPopup {
                 .gap_2()
                 .child(img(brand_logo()).w(px(16.0)).h(px(16.0)).rounded(px(4.0)))
                 .child(
-                    div()
+                    Label::new("确认下载")
                         .text_size(px(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.fg))
-                        .child("确认下载"),
+                        .text_color(fg),
                 )
                 .child(Tag::secondary().xsmall().child("独立弹窗")),
         );
@@ -857,8 +847,8 @@ impl Render for ConfirmPopup {
         div()
             .size_full()
             .font_family(UI_FONT)
-            .bg(rgb(p.bg))
-            .text_color(rgb(p.fg))
+            .bg(bg)
+            .text_color(fg)
             .flex()
             .flex_col()
             .child(title_bar)
@@ -876,7 +866,6 @@ pub(super) struct ProgressPopup {
     records: HashMap<String, Record>,
     tab: usize,
     show_segments: bool,
-    confirm_cancel: bool,
     rate_in: Entity<InputState>,
     rate_status: String,
     last_title: String,
@@ -895,7 +884,7 @@ impl ProgressPopup {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        apply_app_theme(dark, Some(w), cx);
+        sync_titlebar_theme(w, dark);
         w.set_window_title("下载进度 · Anything Downloader");
         desktop::show_window_raw(w);
 
@@ -943,7 +932,6 @@ impl ProgressPopup {
             records,
             tab: 0,
             show_segments: false,
-            confirm_cancel: false,
             rate_in,
             rate_status: String::new(),
             last_title: String::new(),
@@ -1047,7 +1035,6 @@ impl ProgressPopup {
         let Some(id) = self.targets.selected.clone() else {
             return;
         };
-        self.confirm_cancel = false;
         let _ = self.main_view.update(cx, |main, _| {
             if let Some(&idx) = main.index.get(&id) {
                 main.control(idx, next);
@@ -1122,8 +1109,17 @@ impl ProgressPopup {
 
 impl Render for ProgressPopup {
     fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = Palette::of(self.dark);
         let dark = self.dark;
+        let bg = cx.theme().muted;
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let header_bg = cx.theme().title_bar;
+        let primary = cx.theme().primary;
+        let success = cx.theme().success;
+        let danger = cx.theme().danger;
+        let track = cx.theme().secondary;
+        let grid_color = cx.theme().chart_grid;
         let view = cx.entity().clone();
         let rec_opt = self.selected_record().cloned();
 
@@ -1133,9 +1129,9 @@ impl Render for ProgressPopup {
             .gap_2()
             .px_4()
             .py_3()
-            .bg(rgb(p.header))
+            .bg(header_bg)
             .border_b_1()
-            .border_color(rgb(p.border))
+            .border_color(border)
             .flex_shrink_0();
 
         if self.targets.tasks.len() > 1 {
@@ -1149,12 +1145,10 @@ impl Render for ProgressPopup {
                     item.label.clone(),
                     active,
                     false,
-                    dark,
                     move |_, cx| {
                         let id = tid.clone();
                         v.update(cx, |s, cx| {
                             s.targets.select(&id);
-                            s.confirm_cancel = false;
                             s.rate_status.clear();
                             let _ = s.main_view.update(cx, |main, _| {
                                 main.popups.targets.select(&id);
@@ -1196,7 +1190,7 @@ impl Render for ProgressPopup {
                 div()
                     .text_size(px(17.0))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.fg))
+                    .text_color(fg)
                     .truncate()
                     .child(name_title),
             )
@@ -1204,7 +1198,7 @@ impl Render for ProgressPopup {
                 el.child(
                     div()
                         .text_size(px(12.0))
-                        .text_color(rgb(p.muted))
+                        .text_color(muted)
                         .truncate()
                         .child(url_sub),
                 )
@@ -1241,51 +1235,35 @@ impl Render for ProgressPopup {
                 } else {
                     "—".into()
                 };
-                let kv = |k: &'static str, v: String, mono: bool| {
-                    let mut val = div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
+                let mono_val = |v: String| {
+                    div()
+                        .font_family(MONO_FONT)
                         .text_size(px(12.5))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(p.fg));
-                    if mono {
-                        val = val.font_family(MONO_FONT);
-                    }
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .w(px(270.0))
-                        .child(
-                            div()
-                                .w(px(64.0))
-                                .flex_shrink_0()
-                                .text_size(px(12.0))
-                                .text_color(rgb(p.muted))
-                                .child(k),
-                        )
-                        .child(val.child(v))
+                        .text_color(fg)
+                        .truncate()
+                        .child(v)
+                        .into_any_element()
                 };
-                let metric_card = panel(&p).child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_x_4()
-                        .gap_y_2()
-                        .child(kv("当前状态", rec.phase.clone(), false))
-                        .child(kv("文件大小", total_txt, true))
-                        .child(kv("已下载", dl_txt, true))
-                        .child(kv("当前速度", speed_txt, true))
-                        .child(kv("预计剩余", eta_txt, true))
-                        .child(kv("断点续传", resume_txt, false)),
+                let metric_card = panel(cx).child(
+                    DescriptionList::horizontal()
+                        .bordered(false)
+                        .columns(2)
+                        .label_width(px(68.0))
+                        .small()
+                        .item("当前状态", rec.phase.clone(), 1)
+                        .child(DescriptionItem::new("文件大小").value(mono_val(total_txt)))
+                        .child(DescriptionItem::new("已下载").value(mono_val(dl_txt)))
+                        .child(DescriptionItem::new("当前速度").value(mono_val(speed_txt)))
+                        .child(DescriptionItem::new("预计剩余").value(mono_val(eta_txt)))
+                        .item("断点续传", resume_txt, 1),
                 );
 
                 let bar_color = match rec.status {
-                    4 => p.done_bar,
-                    5 => 0xef4444,
-                    1 => p.active_bar,
-                    _ => p.idle_bar,
+                    4 => success,
+                    5 => danger,
+                    1 => primary,
+                    _ => muted,
                 };
                 let spark_el = (rec.status == 1)
                     .then(|| self.speed_history.get(&rec.id))
@@ -1294,8 +1272,10 @@ impl Render for ProgressPopup {
                     .map(|hist| {
                         let vals: Vec<u64> = hist.iter().copied().collect();
                         let peak = vals.iter().copied().max().unwrap_or(0);
-                        let accent = p.active_bar;
-                        let border_color = p.border;
+                        let accent = primary;
+                        let guide_color = grid_color.opacity(if dark { 0.4 } else { 0.6 });
+                        let fill_color = accent.opacity(if dark { 0.23 } else { 0.14 });
+                        let halo_color = accent.opacity(0.24);
                         let chart = canvas(
                             |_, _, _| (),
                             move |bounds, _, window, _| {
@@ -1309,8 +1289,6 @@ impl Render for ProgressPopup {
                                 let y_top = top + 8.0;
                                 let y_bottom = top + h - 6.0;
                                 let y_mid = (y_top + y_bottom) * 0.5;
-                                let guide_color =
-                                    rgba((border_color << 8) | if dark { 0x66 } else { 0x99 });
                                 for gy in [y_top, y_mid, y_bottom] {
                                     let mut g = PathBuilder::stroke(px(1.0));
                                     g.move_to(point(px(left + 10.0), px(gy)));
@@ -1342,8 +1320,7 @@ impl Render for ProgressPopup {
                                 area.line_to(point(px(last.0), px(y_bottom)));
                                 area.close();
                                 if let Ok(path) = area.build() {
-                                    let fill_alpha = if dark { 0x3a } else { 0x24 };
-                                    window.paint_path(path, rgba((accent << 8) | fill_alpha));
+                                    window.paint_path(path, fill_color);
                                 }
 
                                 let mut stroke = PathBuilder::stroke(px(2.0)).with_style(
@@ -1366,7 +1343,7 @@ impl Render for ProgressPopup {
                                     );
                                 }
                                 if let Ok(path) = stroke.build() {
-                                    window.paint_path(path, rgb(accent));
+                                    window.paint_path(path, accent);
                                 }
 
                                 let (lx, ly) = last;
@@ -1378,7 +1355,7 @@ impl Render for ProgressPopup {
                                             point(px(lx - halo_r), px(ly - halo_r)),
                                             size(px(halo_r * 2.0), px(halo_r * 2.0)),
                                         ),
-                                        rgba((accent << 8) | 0x3c),
+                                        halo_color,
                                     )
                                 });
                                 let dot_r = 2.8;
@@ -1389,7 +1366,7 @@ impl Render for ProgressPopup {
                                             point(px(lx - dot_r), px(ly - dot_r)),
                                             size(px(dot_r * 2.0), px(dot_r * 2.0)),
                                         ),
-                                        rgb(accent),
+                                        accent,
                                     )
                                 });
                             },
@@ -1406,7 +1383,7 @@ impl Render for ProgressPopup {
                                     .items_center()
                                     .justify_between()
                                     .text_size(px(11.0))
-                                    .text_color(rgb(p.muted))
+                                    .text_color(muted)
                                     .child("实时速率曲线")
                                     .child(format!(
                                         "当前 {}/s · 峰值 {}/s",
@@ -1419,14 +1396,14 @@ impl Render for ProgressPopup {
                                     .w_full()
                                     .h(px(58.0))
                                     .rounded(px(6.0))
-                                    .bg(rgb(p.bg))
+                                    .bg(bg)
                                     .border_1()
-                                    .border_color(rgb(p.border))
+                                    .border_color(border)
                                     .overflow_hidden()
                                     .child(chart),
                             )
                     });
-                let prog_card = panel(&p)
+                let prog_card = panel(cx)
                     .child(
                         div()
                             .flex()
@@ -1437,7 +1414,7 @@ impl Render for ProgressPopup {
                                     Progress::new("pp-main-prog")
                                         .large()
                                         .value(rec.percent as f32)
-                                        .color(rgb(bar_color)),
+                                        .color(bar_color),
                                 ),
                             )
                             .child(
@@ -1447,7 +1424,7 @@ impl Render for ProgressPopup {
                                     .font_family(MONO_FONT)
                                     .text_size(px(14.0))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.fg))
+                                    .text_color(fg)
                                     .child(format!("{}%", rec.percent)),
                             ),
                     )
@@ -1462,12 +1439,12 @@ impl Render for ProgressPopup {
                 }
                 if rec.status == 4 && !rec.dir.is_empty() {
                     body = body.child(
-                        panel(&p)
-                            .child(div().text_xs().text_color(rgb(p.muted)).child("保存目录"))
+                        panel(cx)
+                            .child(Label::new("保存目录").text_xs().text_color(muted))
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(p.fg))
+                                    .text_color(fg)
                                     .truncate()
                                     .child(rec.dir.clone()),
                             ),
@@ -1481,7 +1458,7 @@ impl Render for ProgressPopup {
                         .w_full()
                         .h(px(10.0))
                         .rounded(px(4.0))
-                        .bg(rgb(p.track))
+                        .bg(track)
                         .overflow_hidden()
                         .flex()
                         .flex_row()
@@ -1490,30 +1467,29 @@ impl Render for ProgressPopup {
                         let span = seg.end.saturating_sub(seg.start).max(1);
                         let frac = (seg.written as f32 / span as f32).clamp(0.0, 1.0);
                         let seg_color = if rec.status == 4 || seg.written >= span {
-                            p.done_bar
+                            success
                         } else {
-                            p.active_bar
+                            primary
                         };
                         map_bar = map_bar.child(
                             div()
                                 .h_full()
                                 .flex_grow(span as f32)
-                                .bg(rgb(p.track))
+                                .bg(track)
                                 .overflow_hidden()
-                                .child(div().h_full().bg(rgb(seg_color)).w(relative(frac))),
+                                .child(div().h_full().bg(seg_color).w(relative(frac))),
                         );
                     }
-                    let mut seg_card = panel(&p)
+                    let mut seg_card = panel(cx)
                         .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(p.muted))
-                                .child(format!(
-                                    "分段进度（{} 线程 · 总计 {}）",
-                                    rec.segments.len(),
-                                    fmt_size(total)
-                                )),
+                            Label::new(format!(
+                                "分段进度（{} 线程 · 总计 {}）",
+                                rec.segments.len(),
+                                fmt_size(total)
+                            ))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(muted),
                         )
                         .child(map_bar);
                     if self.show_segments {
@@ -1531,7 +1507,7 @@ impl Render for ProgressPopup {
                                     .justify_between()
                                     .gap_2()
                                     .text_size(px(11.0))
-                                    .text_color(rgb(p.muted))
+                                    .text_color(muted)
                                     .child(format!("#{} · 偏移 {}", i + 1, fmt_size(seg.start)))
                                     .child(format!(
                                         "{} / {}（{pct:.0}%）",
@@ -1540,11 +1516,11 @@ impl Render for ProgressPopup {
                                     ))
                                     .child(
                                         div()
-                                            .text_color(rgb(if seg.written >= span && span > 0 {
-                                                p.done_bar
+                                            .text_color(if seg.written >= span && span > 0 {
+                                                success
                                             } else {
-                                                p.fg
-                                            }))
+                                                fg
+                                            })
                                             .child(seg_status_label(rec.status, seg.written, span)),
                                     ),
                             );
@@ -1557,34 +1533,27 @@ impl Render for ProgressPopup {
                 for (id, label, bps) in RATE_PRESETS {
                     let v = view.clone();
                     preset_row =
-                        preset_row.child(popup_btn(id, label, false, false, dark, move |_, cx| {
+                        preset_row.child(popup_btn(id, label, false, false, move |_, cx| {
                             v.update(cx, |s, cx| s.apply_rate(bps, cx));
                         }));
                 }
                 let v_apply = view.clone();
                 body = body.child(
-                    panel(&p)
+                    panel(cx)
                         .child(
-                            div()
+                            Label::new("单任务限速（仅对该任务生效，支持下载中实时调整）")
                                 .text_xs()
-                                .text_color(rgb(p.muted))
-                                .child("单任务限速（仅对该任务生效，支持下载中实时调整）"),
+                                .text_color(muted),
                         )
                         .child(preset_row)
                         .child(
                             line()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(field_input(&self.rate_in, dark)),
-                                )
+                                .child(div().flex_1().min_w_0().child(field_input(&self.rate_in)))
                                 .child(popup_btn(
                                     "pp-rate-apply",
                                     "应用 KB/s",
                                     true,
                                     false,
-                                    dark,
                                     move |_, cx| {
                                         v_apply.update(cx, |s, cx| {
                                             let raw = s.rate_in.read(cx).value().trim().to_string();
@@ -1603,21 +1572,19 @@ impl Render for ProgressPopup {
                         )
                         .when(!self.rate_status.is_empty(), |el| {
                             el.child(
-                                div()
+                                Label::new(self.rate_status.clone())
                                     .text_xs()
-                                    .text_color(rgb(p.muted))
-                                    .child(self.rate_status.clone()),
+                                    .text_color(muted),
                             )
                         }),
                 );
             }
         } else {
             body = body.child(
-                panel(&p).child(
-                    div()
+                panel(cx).child(
+                    Label::new("当前没有正在追踪的任务。")
                         .text_sm()
-                        .text_color(rgb(p.muted))
-                        .child("当前没有正在追踪的任务。"),
+                        .text_color(muted),
                 ),
             );
         }
@@ -1634,7 +1601,6 @@ impl Render for ProgressPopup {
                 "打开主界面",
                 false,
                 false,
-                dark,
                 move |_, cx| {
                     let main_w = v_main.read(cx).open_main_window();
                     let _ = main_w.update(cx, |_, w, _| {
@@ -1647,7 +1613,6 @@ impl Render for ProgressPopup {
                 self.done_action.label(),
                 self.done_action != DoneAction::None,
                 false,
-                dark,
                 move |_, cx| {
                     v_done.update(cx, |s, cx| {
                         s.done_action = s.done_action.next();
@@ -1665,7 +1630,6 @@ impl Render for ProgressPopup {
                 },
                 false,
                 false,
-                dark,
                 move |_, cx| {
                     v_seg.update(cx, |s, cx| {
                         s.show_segments = !s.show_segments;
@@ -1680,70 +1644,55 @@ impl Render for ProgressPopup {
             match rec.status {
                 1 | 2 => {
                     let v_pause = view.clone();
-                    right_actions = right_actions.child(popup_btn(
-                        "pp-pause",
-                        "暂停",
-                        false,
-                        false,
-                        dark,
-                        move |_, cx| {
-                            v_pause.update(cx, |s, cx| s.control_selected(3, cx));
-                        },
-                    ));
-                    if self.confirm_cancel {
-                        let v_yes = view.clone();
-                        let v_no = view.clone();
-                        right_actions = right_actions
-                            .child(popup_btn(
-                                "pp-cancel-yes",
-                                "确认取消",
-                                true,
-                                false,
-                                dark,
-                                move |_, cx| {
-                                    v_yes.update(cx, |s, cx| s.control_selected(6, cx));
-                                },
-                            ))
-                            .child(popup_btn(
-                                "pp-cancel-no",
-                                "保留",
-                                false,
-                                false,
-                                dark,
-                                move |_, cx| {
-                                    v_no.update(cx, |s, cx| {
-                                        s.confirm_cancel = false;
-                                        cx.notify();
-                                    });
-                                },
-                            ));
-                    } else {
-                        let v_ask = view.clone();
-                        right_actions = right_actions.child(popup_btn(
+                    let v_cancel = view.clone();
+                    let cancel_name = rec.name.clone();
+                    let v_hide = view;
+                    right_actions = right_actions
+                        .child(popup_btn(
+                            "pp-pause",
+                            "暂停",
+                            false,
+                            false,
+                            move |_, cx| {
+                                v_pause.update(cx, |s, cx| s.control_selected(3, cx));
+                            },
+                        ))
+                        .child(popup_btn(
                             "pp-cancel",
                             "取消",
                             false,
                             false,
-                            dark,
-                            move |_, cx| {
-                                v_ask.update(cx, |s, cx| {
-                                    s.confirm_cancel = true;
-                                    cx.notify();
+                            move |w, cx| {
+                                let vc = v_cancel.clone();
+                                let desc = format!(
+                                    "确定要取消下载「{cancel_name}」吗？已写入的临时进度将被中止。"
+                                );
+                                w.open_alert_dialog(cx, move |alert, _, _| {
+                                    let v_ok = vc.clone();
+                                    alert
+                                        .confirm()
+                                        .centered()
+                                        .title("确认取消下载")
+                                        .description(desc.clone())
+                                        .ok_text("确认取消")
+                                        .ok_variant(ButtonVariant::Danger)
+                                        .cancel_text("保留")
+                                        .on_ok(move |_, _, cx| {
+                                            v_ok.update(cx, |s, cx| s.control_selected(6, cx));
+                                            true
+                                        })
                                 });
                             },
+                        ))
+                        .child(popup_btn(
+                            "pp-close",
+                            "隐藏",
+                            false,
+                            false,
+                            move |w, cx| {
+                                v_hide.update(cx, |s, cx| s.close_popup(w, cx));
+                            },
                         ));
-                    }
-                    let v_hide = view;
-                    right_actions = right_actions.child(popup_btn(
-                        "pp-close",
-                        "隐藏",
-                        false,
-                        false,
-                        dark,
-                        move |w, cx| {
-                            v_hide.update(cx, |s, cx| s.close_popup(w, cx));
-                        },
-                    ));
                 }
                 3 => {
                     let v_res = view.clone();
@@ -1754,7 +1703,6 @@ impl Render for ProgressPopup {
                             "恢复下载",
                             true,
                             false,
-                            dark,
                             move |_, cx| {
                                 v_res.update(cx, |s, cx| s.control_selected(1, cx));
                             },
@@ -1764,7 +1712,6 @@ impl Render for ProgressPopup {
                             "关闭",
                             false,
                             false,
-                            dark,
                             move |w, cx| {
                                 v_close.update(cx, |s, cx| s.close_popup(w, cx));
                             },
@@ -1779,7 +1726,6 @@ impl Render for ProgressPopup {
                             "打开目录",
                             true,
                             false,
-                            dark,
                             move |_, cx| {
                                 v_dir.update(cx, |s, cx| s.open_folder(cx));
                             },
@@ -1789,7 +1735,6 @@ impl Render for ProgressPopup {
                             "关闭",
                             false,
                             false,
-                            dark,
                             move |w, cx| {
                                 v_close.update(cx, |s, cx| s.close_popup(w, cx));
                             },
@@ -1804,7 +1749,6 @@ impl Render for ProgressPopup {
                             "重试",
                             true,
                             false,
-                            dark,
                             move |_, cx| {
                                 v_retry.update(cx, |s, cx| s.control_selected(1, cx));
                             },
@@ -1814,7 +1758,6 @@ impl Render for ProgressPopup {
                             "关闭",
                             false,
                             false,
-                            dark,
                             move |w, cx| {
                                 v_close.update(cx, |s, cx| s.close_popup(w, cx));
                             },
@@ -1828,7 +1771,6 @@ impl Render for ProgressPopup {
                 "关闭",
                 false,
                 false,
-                dark,
                 move |w, cx| {
                     v_close.update(cx, |s, cx| s.close_popup(w, cx));
                 },
@@ -1842,9 +1784,9 @@ impl Render for ProgressPopup {
             .gap_2()
             .px_4()
             .py_3()
-            .bg(rgb(p.header))
+            .bg(header_bg)
             .border_t_1()
-            .border_color(rgb(p.border))
+            .border_color(border)
             .flex_shrink_0()
             .child(left_actions)
             .child(right_actions);
@@ -1856,11 +1798,10 @@ impl Render for ProgressPopup {
                 .gap_2()
                 .child(img(brand_logo()).w(px(16.0)).h(px(16.0)).rounded(px(4.0)))
                 .child(
-                    div()
+                    Label::new("下载进度")
                         .text_size(px(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(p.fg))
-                        .child("下载进度"),
+                        .text_color(fg),
                 )
                 .child(Tag::secondary().xsmall().child("独立弹窗")),
         );
@@ -1876,8 +1817,8 @@ impl Render for ProgressPopup {
         div()
             .size_full()
             .font_family(UI_FONT)
-            .bg(rgb(p.bg))
-            .text_color(rgb(p.fg))
+            .bg(bg)
+            .text_color(fg)
             .flex()
             .flex_col()
             .child(title_bar)
@@ -1922,24 +1863,17 @@ impl MainView {
             show: true,
             ..TitleBar::window_options()
         };
-        let slot: Arc<Mutex<Option<Entity<ConfirmPopup>>>> = Arc::new(Mutex::new(None));
-        let slot_in = Arc::clone(&slot);
         let open_task = gpui_kit::open_window(options, cx, move |w, cx| {
-            let view = cx.new(|cx| ConfirmPopup::new(main_view.clone(), dark, snap.clone(), w, cx));
-            if let Ok(mut guard) = slot_in.lock() {
-                *guard = Some(view.clone());
-            }
-            cx.new(|cx| Root::new(view, w, cx))
+            cx.new(|cx| ConfirmPopup::new(main_view.clone(), dark, snap.clone(), w, cx))
         });
         let main_done = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
             let res = open_task.await;
-            let inner = slot.lock().ok().and_then(|mut g| g.take());
             cx.update(|cx| {
                 let _ = main_done.update(cx, |main, _| {
                     main.popups.confirm_opening = false;
-                    match (res, inner) {
-                        (Ok((window, _)), Some(view)) => {
+                    match res {
+                        Ok((window, view)) => {
                             main.popups.confirm = Some(PopupHandle { window, view });
                         }
                         _ => {
@@ -2065,10 +1999,8 @@ impl MainView {
             show: true,
             ..TitleBar::window_options()
         };
-        let slot: Arc<Mutex<Option<Entity<ProgressPopup>>>> = Arc::new(Mutex::new(None));
-        let slot_in = Arc::clone(&slot);
         let open_task = gpui_kit::open_window(options, cx, move |w, cx| {
-            let view = cx.new(|cx| {
+            cx.new(|cx| {
                 ProgressPopup::new(
                     main_window,
                     main_view.clone(),
@@ -2078,21 +2010,16 @@ impl MainView {
                     w,
                     cx,
                 )
-            });
-            if let Ok(mut guard) = slot_in.lock() {
-                *guard = Some(view.clone());
-            }
-            cx.new(|cx| Root::new(view, w, cx))
+            })
         });
         let main_done = cx.entity().downgrade();
         cx.spawn(async move |_, cx| {
             let res = open_task.await;
-            let inner = slot.lock().ok().and_then(|mut g| g.take());
             cx.update(|cx| {
                 let _ = main_done.update(cx, |main, cx| {
                     main.popups.progress_opening = false;
-                    match (res, inner) {
-                        (Ok((window, _)), Some(view)) => {
+                    match res {
+                        Ok((window, view)) => {
                             main.popups.progress = Some(PopupHandle { window, view });
                             main.sync_progress_popup(cx);
                         }

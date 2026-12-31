@@ -1,76 +1,44 @@
 const STATUS: [&str; 7] = ["全部", "进行中", "排队", "暂停", "完成", "失败", "取消"];
 
-#[derive(Clone, Copy)]
-struct Palette {
-    bg: u32,
-    card: u32,
-    header: u32,
-    border: u32,
-    input_bg: u32,
-    input_border: u32,
-    input_disabled_bg: u32,
-    focus_ring: u32,
-    fg: u32,
-    secondary: u32,
-    muted: u32,
-    placeholder: u32,
-    track: u32,
-    active_bar: u32,
-    done_bar: u32,
-    idle_bar: u32,
-    active_badge: (u32, u32),
-    done_badge: (u32, u32),
-    idle_badge: (u32, u32),
-}
-
-impl Palette {
-    fn of(dark: bool) -> Self {
-        if dark {
-            Self {
-                bg: 0x0d131d,
-                card: 0x151c28,
-                header: 0x111824,
-                border: 0x253247,
-                input_bg: 0x0e1522,
-                input_border: 0x334460,
-                input_disabled_bg: 0x1a2333,
-                focus_ring: 0x3b82f6,
-                fg: 0xe8eef8,
-                secondary: 0xcbd5e1,
-                muted: 0x8ea1bd,
-                placeholder: 0x64748b,
-                track: 0x243044,
-                active_bar: 0x3b82f6,
-                done_bar: 0x22c55e,
-                idle_bar: 0x64748b,
-                active_badge: (0x172b4d, 0x60a5fa),
-                done_badge: (0x123325, 0x4ade80),
-                idle_badge: (0x222b3a, 0x9aa8bc),
-            }
+fn init_app_theme(cx: &mut App, initial_dark: bool) {
+    let reg = ThemeRegistry::global_mut(cx);
+    reg.load_themes_from_str(include_str!("theme.json"))
+        .expect("embedded theme.json must be valid");
+    let light_cfg = reg
+        .themes()
+        .get("Anything Light")
+        .cloned()
+        .map(|base| {
+            let mut cfg = (*base).clone();
+            cfg.font_family = Some(UI_FONT.into());
+            cfg.mono_font_family = Some(MONO_FONT.into());
+            std::rc::Rc::new(cfg)
+        })
+        .expect("missing Anything Light theme");
+    let dark_cfg = reg
+        .themes()
+        .get("Anything Dark")
+        .cloned()
+        .map(|base| {
+            let mut cfg = (*base).clone();
+            cfg.font_family = Some(UI_FONT.into());
+            cfg.mono_font_family = Some(MONO_FONT.into());
+            std::rc::Rc::new(cfg)
+        })
+        .expect("missing Anything Dark theme");
+    Theme::update(cx, |theme| {
+        theme.light_theme = light_cfg;
+        theme.dark_theme = dark_cfg;
+    });
+    Theme::change(
+        if initial_dark {
+            ThemeMode::Dark
         } else {
-            Self {
-                bg: 0xf4f6fa,
-                card: 0xffffff,
-                header: 0xf8fafc,
-                border: 0xe2e8f0,
-                input_bg: 0xffffff,
-                input_border: 0xcbd5e1,
-                input_disabled_bg: 0xf1f5f9,
-                focus_ring: 0x2563eb,
-                fg: 0x0f172a,
-                secondary: 0x334155,
-                muted: 0x64748b,
-                placeholder: 0x94a3b8,
-                track: 0xe2e8f0,
-                active_bar: 0x2563eb,
-                done_bar: 0x16a34a,
-                idle_bar: 0x94a3b8,
-                active_badge: (0xdbeafe, 0x1d4ed8),
-                done_badge: (0xdcfce7, 0x15803d),
-                idle_badge: (0xf1f5f9, 0x475569),
-            }
-        }
-    }
+            ThemeMode::Light
+        },
+        None,
+        cx,
+    );
 }
 
 fn apply_app_theme(dark: bool, window: Option<&mut Window>, cx: &mut App) {
@@ -79,200 +47,42 @@ fn apply_app_theme(dark: bool, window: Option<&mut Window>, cx: &mut App) {
     } else {
         ThemeMode::Light
     };
-    let p = Palette::of(dark);
     if let Some(w) = window.as_deref() {
         sync_titlebar_theme(w, dark);
     }
     Theme::change(mode, window, cx);
-    Theme::update(cx, |theme| {
-        theme.font_family = UI_FONT.into();
-        theme.mono_font_family = MONO_FONT.into();
-        theme.font_size = px(13.0);
-        theme.mono_font_size = px(12.0);
-        theme.radius = px(7.0);
-        theme.radius_lg = px(12.0);
-        theme.focus_ring = true;
-
-        let c = &mut theme.colors;
-        c.background = Hsla::from(rgb(p.input_bg));
-        c.foreground = Hsla::from(rgb(p.fg));
-        c.border = Hsla::from(rgb(p.border));
-        c.input = Hsla::from(rgb(p.input_border));
-        c.muted_foreground = Hsla::from(rgb(p.placeholder));
-        c.ring = Hsla::from(rgb(p.focus_ring));
-        c.caret = Hsla::from(rgb(p.active_bar));
-        c.selection = Hsla::from(rgba((p.active_bar << 8) | if dark { 0x44 } else { 0x2c }));
-        c.progress_bar = Hsla::from(rgb(p.active_bar));
-        c.popover = Hsla::from(rgb(p.card));
-        c.popover_foreground = Hsla::from(rgb(p.fg));
-        c.group_box = Hsla::from(rgb(p.card));
-        c.group_box_foreground = Hsla::from(rgb(p.fg));
-
-        if dark {
-            c.muted = Hsla::from(rgb(0x161f30));
-            c.primary = Hsla::from(rgb(0x3b82f6));
-            c.primary_hover = Hsla::from(rgb(0x2563eb));
-            c.primary_active = Hsla::from(rgb(0x1d4ed8));
-            c.primary_foreground = Hsla::from(rgb(0xffffff));
-            c.button_primary = Hsla::from(rgb(0x3b82f6));
-            c.button_primary_hover = Hsla::from(rgb(0x2563eb));
-            c.button_primary_active = Hsla::from(rgb(0x1d4ed8));
-            c.button_primary_foreground = Hsla::from(rgb(0xffffff));
-            c.button = Hsla::from(rgb(0x151c28));
-            c.button_hover = Hsla::from(rgb(0x1e293b));
-            c.button_active = Hsla::from(rgb(0x253247));
-            c.button_foreground = Hsla::from(rgb(0xe8eef8));
-            c.secondary = Hsla::from(rgb(0x1b2436));
-            c.secondary_hover = Hsla::from(rgb(0x253247));
-            c.secondary_active = Hsla::from(rgb(0x334460));
-            c.secondary_foreground = Hsla::from(rgb(0xe8eef8));
-            c.accent = Hsla::from(rgb(0x1e293b));
-            c.accent_foreground = Hsla::from(rgb(0xe8eef8));
-            c.danger = Hsla::from(rgb(0xef4444));
-            c.danger_hover = Hsla::from(rgb(0xdc2626));
-            c.danger_active = Hsla::from(rgb(0xb91c1c));
-            c.danger_foreground = Hsla::from(rgb(0xffffff));
-            c.button_danger = Hsla::from(rgb(0xef4444));
-            c.button_danger_hover = Hsla::from(rgb(0xdc2626));
-            c.button_danger_active = Hsla::from(rgb(0xb91c1c));
-            c.button_danger_foreground = Hsla::from(rgb(0xffffff));
-            c.success = Hsla::from(rgb(0x22c55e));
-            c.success_foreground = Hsla::from(rgb(0xffffff));
-            c.warning = Hsla::from(rgb(0xf59e0b));
-            c.warning_foreground = Hsla::from(rgb(0x0f172a));
-            c.info = Hsla::from(rgb(0x3b82f6));
-            c.info_foreground = Hsla::from(rgb(0xffffff));
-            c.title_bar = Hsla::from(rgb(0x111824));
-            c.title_bar_border = Hsla::from(rgb(0x253247));
-            c.status_bar = Hsla::from(rgb(0x111824));
-            c.status_bar_border = Hsla::from(rgb(0x253247));
-            c.sidebar = Hsla::from(rgb(0x0b1424));
-            c.sidebar_foreground = Hsla::from(rgb(0xcbd7e8));
-            c.sidebar_border = Hsla::from(rgb(0x1b2b44));
-            c.sidebar_accent = Hsla::from(rgb(0x192d4d));
-            c.sidebar_accent_foreground = Hsla::from(rgb(0xffffff));
-            c.sidebar_primary = Hsla::from(rgb(0x3b82f6));
-            c.sidebar_primary_foreground = Hsla::from(rgb(0xffffff));
-            c.tab_bar_segmented = Hsla::from(rgb(0x111824));
-            c.tab_active = Hsla::from(rgb(0x1e293b));
-            c.tab_active_foreground = Hsla::from(rgb(0xe8eef8));
-            c.tab_foreground = Hsla::from(rgb(0x8ea1bd));
-            c.switch = Hsla::from(rgb(0x334460));
-            c.switch_thumb = Hsla::from(rgb(0xe8eef8));
-        } else {
-            c.muted = Hsla::from(rgb(0xeef2f6));
-            c.primary = Hsla::from(rgb(0x2563eb));
-            c.primary_hover = Hsla::from(rgb(0x1d4ed8));
-            c.primary_active = Hsla::from(rgb(0x1e40af));
-            c.primary_foreground = Hsla::from(rgb(0xffffff));
-            c.button_primary = Hsla::from(rgb(0x2563eb));
-            c.button_primary_hover = Hsla::from(rgb(0x1d4ed8));
-            c.button_primary_active = Hsla::from(rgb(0x1e40af));
-            c.button_primary_foreground = Hsla::from(rgb(0xffffff));
-            c.button = Hsla::from(rgb(0xffffff));
-            c.button_hover = Hsla::from(rgb(0xf1f5f9));
-            c.button_active = Hsla::from(rgb(0xe2e8f0));
-            c.button_foreground = Hsla::from(rgb(0x0f172a));
-            c.secondary = Hsla::from(rgb(0xf1f5f9));
-            c.secondary_hover = Hsla::from(rgb(0xe2e8f0));
-            c.secondary_active = Hsla::from(rgb(0xcbd5e1));
-            c.secondary_foreground = Hsla::from(rgb(0x0f172a));
-            c.accent = Hsla::from(rgb(0xeef2f7));
-            c.accent_foreground = Hsla::from(rgb(0x0f172a));
-            c.danger = Hsla::from(rgb(0xdc2626));
-            c.danger_hover = Hsla::from(rgb(0xb91c1c));
-            c.danger_active = Hsla::from(rgb(0x991b1b));
-            c.danger_foreground = Hsla::from(rgb(0xffffff));
-            c.button_danger = Hsla::from(rgb(0xdc2626));
-            c.button_danger_hover = Hsla::from(rgb(0xb91c1c));
-            c.button_danger_active = Hsla::from(rgb(0x991b1b));
-            c.button_danger_foreground = Hsla::from(rgb(0xffffff));
-            c.success = Hsla::from(rgb(0x16a34a));
-            c.success_foreground = Hsla::from(rgb(0xffffff));
-            c.warning = Hsla::from(rgb(0xd97706));
-            c.warning_foreground = Hsla::from(rgb(0xffffff));
-            c.info = Hsla::from(rgb(0x2563eb));
-            c.info_foreground = Hsla::from(rgb(0xffffff));
-            c.title_bar = Hsla::from(rgb(0xffffff));
-            c.title_bar_border = Hsla::from(rgb(0xe2e8f0));
-            c.status_bar = Hsla::from(rgb(0xf8fafc));
-            c.status_bar_border = Hsla::from(rgb(0xe2e8f0));
-            c.sidebar = Hsla::from(rgb(0x0f1f38));
-            c.sidebar_foreground = Hsla::from(rgb(0xdbe7f7));
-            c.sidebar_border = Hsla::from(rgb(0x1b3152));
-            c.sidebar_accent = Hsla::from(rgb(0x1d385c));
-            c.sidebar_accent_foreground = Hsla::from(rgb(0xffffff));
-            c.sidebar_primary = Hsla::from(rgb(0x2563eb));
-            c.sidebar_primary_foreground = Hsla::from(rgb(0xffffff));
-            c.tab_bar_segmented = Hsla::from(rgb(0xe9eef5));
-            c.tab_active = Hsla::from(rgb(0xffffff));
-            c.tab_active_foreground = Hsla::from(rgb(0x0f172a));
-            c.tab_foreground = Hsla::from(rgb(0x475569));
-            c.switch = Hsla::from(rgb(0xcbd5e1));
-            c.switch_thumb = Hsla::from(rgb(0xffffff));
-        }
-    });
 }
 
-fn field_input(state: &Entity<InputState>, dark: bool) -> Input {
-    let p = Palette::of(dark);
+fn field_input(state: &Entity<InputState>) -> Input {
+    Input::new(state).cleanable(true)
+}
+
+fn path_input(state: &Entity<InputState>) -> Input {
     Input::new(state)
-        .cleanable(true)
-        .h(px(32.0))
-        .px(px(10.0))
-        .py(px(4.0))
-        .rounded(px(7.0))
-        .bg(rgb(p.input_bg))
-        .font_family(UI_FONT)
-        .text_size(px(13.0))
-        .line_height(px(20.0))
-        .text_color(rgb(p.fg))
 }
 
-fn field_input_compact(state: &Entity<InputState>, dark: bool) -> Input {
-    let p = Palette::of(dark);
-    Input::new(state)
-        .cleanable(true)
-        .h(px(30.0))
-        .px(px(9.0))
-        .py(px(3.0))
-        .rounded(px(6.0))
-        .bg(rgb(p.input_bg))
-        .font_family(UI_FONT)
-        .text_size(px(12.5))
-        .line_height(px(18.0))
-        .text_color(rgb(p.fg))
+fn panel_box(cx: &App) -> GroupBox {
+    let mut surface = div()
+        .border_1()
+        .border_color(cx.theme().border)
+        .p(px(14.0))
+        .gap(px(10.0))
+        .rounded(cx.theme().radius_lg);
+    let st = surface.style().clone();
+    GroupBox::new().fill().content_style(st)
 }
 
-fn field_input_disabled(state: &Entity<InputState>, dark: bool) -> Input {
-    let p = Palette::of(dark);
-    Input::new(state)
-        .disabled(true)
-        .h(px(32.0))
-        .px(px(10.0))
-        .py(px(4.0))
-        .rounded(px(7.0))
-        .bg(rgb(p.input_disabled_bg))
-        .border_color(rgb(p.border))
-        .font_family(UI_FONT)
-        .text_size(px(13.0))
-        .line_height(px(20.0))
-        .text_color(rgb(p.muted))
-}
-
-fn field_label(text: impl Into<SharedString>, p: &Palette) -> Div {
-    div()
+fn field_label(text: impl Into<SharedString>, cx: &App) -> Label {
+    Label::new(text)
         .text_size(px(12.5))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(p.secondary))
-        .child(text.into())
+        .text_color(cx.theme().secondary_foreground)
 }
 
-fn helper_text(text: impl Into<SharedString>, p: &Palette) -> Div {
-    div()
+fn helper_text(text: impl Into<SharedString>, cx: &App) -> Label {
+    Label::new(text)
         .text_size(px(11.5))
-        .text_color(rgb(p.muted))
-        .child(text.into())
+        .text_color(cx.theme().muted_foreground)
 }
 
 #[derive(Clone)]
@@ -318,7 +128,6 @@ struct MainView {
     sort: usize,
     compact: bool,
     detail: Option<usize>,
-    confirm: Option<usize>,
     dark: bool,
     query: String,
     scroll: UniformListScrollHandle,
@@ -349,7 +158,6 @@ fn btn(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     primary: bool,
-    _dark: bool,
     cx: &mut Context<MainView>,
     action: impl Fn(&mut MainView, &mut Window, &mut Context<MainView>) + 'static,
 ) -> Button {
@@ -370,14 +178,13 @@ fn btn_icon(
     cx: &mut Context<MainView>,
     action: impl Fn(&mut MainView, &mut Window, &mut Context<MainView>) + 'static,
 ) -> Button {
-    btn(id, label, primary, false, cx, action).icon(icon)
+    btn(id, label, primary, cx, action).icon(icon)
 }
 
 fn btn_danger(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     filled: bool,
-    _dark: bool,
     cx: &mut Context<MainView>,
     action: impl Fn(&mut MainView, &mut Window, &mut Context<MainView>) + 'static,
 ) -> Button {
@@ -544,8 +351,8 @@ impl MainView {
                 this.quick_link.read(cx).focus_handle(cx).focus(_window, cx);
                 cx.notify();
             } else if k.key == "escape" {
-                if this.confirm.is_some() {
-                    this.confirm = None;
+                if _window.has_active_dialog(cx) {
+                    _window.close_dialog(cx);
                 } else if this.page != 0 {
                     this.go(0);
                 } else if this.detail.is_some() {
@@ -574,7 +381,7 @@ impl MainView {
                         cx.notify();
                     }
                 } else if (k.key == "delete" || k.key == "backspace") && !this.selected.is_empty() {
-                    this.confirm = Some(usize::MAX);
+                    this.open_cancel_dialog(usize::MAX, _window, cx);
                     cx.notify();
                 }
             }
@@ -616,7 +423,6 @@ impl MainView {
             sort: 0,
             compact: false,
             detail: None,
-            confirm: None,
             dark: cfg.dark,
             query: String::new(),
             scroll: UniformListScrollHandle::new(),
@@ -689,7 +495,6 @@ impl MainView {
     fn go(&mut self, page: usize) {
         self.page = page;
         self.notice.clear();
-        self.confirm = None;
     }
 
     fn save_setting_kv(&mut self, key: &'static str, val: String) {
@@ -1127,7 +932,6 @@ impl Render for MainView {
             9 => self.completed(cx),
             _ => self.list(wide, cx),
         };
-        let p = Palette::of(self.dark);
         let dark = self.dark;
         let page = self.page;
         let filter = self.filter;
@@ -1135,6 +939,16 @@ impl Render for MainView {
         let counts = self.counts;
         let collapsed = self.sidebar_collapsed;
         let view = cx.entity().downgrade();
+        let fg = cx.theme().foreground;
+        let muted_fg = cx.theme().muted_foreground;
+        let canvas_bg = cx.theme().muted;
+        let primary = cx.theme().primary;
+        let success = cx.theme().success;
+        let warning = cx.theme().warning;
+        let sidebar_fg = cx.theme().sidebar_foreground;
+        let sidebar_accent = cx.theme().sidebar_accent;
+        let sidebar_primary = cx.theme().sidebar_primary;
+        let sidebar_primary_fg = cx.theme().sidebar_primary_foreground;
         let filter_icons = [
             LucideIcon::Inbox,
             LucideIcon::Download,
@@ -1179,7 +993,7 @@ impl Render for MainView {
                         div()
                             .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.fg))
+                            .text_color(fg)
                             .whitespace_nowrap()
                             .child("Anything Downloader"),
                     )
@@ -1256,10 +1070,18 @@ impl Render for MainView {
                         .px(px(6.0))
                         .py(px(1.0))
                         .rounded(px(8.0))
-                        .bg(rgb(if active { 0x2563eb } else { 0x162b48 }))
+                        .bg(if active {
+                            sidebar_primary
+                        } else {
+                            sidebar_accent
+                        })
                         .font_family(MONO_FONT)
                         .text_size(px(11.0))
-                        .text_color(rgb(if active { 0xffffff } else { 0x9bb0cc }))
+                        .text_color(if active {
+                            sidebar_primary_fg
+                        } else {
+                            sidebar_fg
+                        })
                         .child(count.to_string())
                 })
                 .on_click(move |_, _, cx| {
@@ -1319,7 +1141,7 @@ impl Render for MainView {
                             .items_center()
                             .gap_2()
                             .text_size(px(12.0))
-                            .text_color(rgb(0xdbe7f7))
+                            .text_color(sidebar_fg)
                             .child(
                                 Icon::new(if dark {
                                     LucideIcon::Moon
@@ -1352,6 +1174,7 @@ impl Render for MainView {
 
         let has_notice = !notice.is_empty();
         let warn_notice = has_notice && is_warning_notice(&notice);
+        let warn_banner_text = warn_notice.then(|| notice.clone());
         let status_left = div()
             .flex_1()
             .min_w_0()
@@ -1364,13 +1187,13 @@ impl Render for MainView {
                     .h(px(6.0))
                     .rounded_full()
                     .flex_shrink_0()
-                    .bg(rgb(if warn_notice {
-                        0xf59e0b
+                    .bg(if warn_notice {
+                        warning
                     } else if has_notice {
-                        p.active_bar
+                        primary
                     } else {
-                        p.done_bar
-                    })),
+                        success
+                    }),
             )
             .child(
                 div()
@@ -1378,7 +1201,7 @@ impl Render for MainView {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_xs()
-                    .text_color(rgb(if has_notice { p.fg } else { p.muted }))
+                    .text_color(if has_notice { fg } else { muted_fg })
                     .child(if has_notice {
                         notice
                     } else if self.service.is_some() {
@@ -1409,7 +1232,7 @@ impl Render for MainView {
                 .whitespace_nowrap()
                 .font_family(MONO_FONT)
                 .text_xs()
-                .text_color(rgb(p.muted))
+                .text_color(muted_fg)
                 .child(format!("进行中 {} · 共 {} 项", counts[1], counts[0]))
                 .child(Separator::vertical().h(px(12.0)))
                 .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
@@ -1437,9 +1260,8 @@ impl Render for MainView {
         div()
             .relative()
             .size_full()
-            .font_family(UI_FONT)
-            .bg(rgb(p.bg))
-            .text_color(rgb(p.fg))
+            .bg(canvas_bg)
+            .text_color(fg)
             .flex()
             .flex_col()
             .child(title_bar)
@@ -1458,6 +1280,15 @@ impl Render for MainView {
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
+                            .when_some(warn_banner_text, |el, msg| {
+                                el.child(
+                                    div()
+                                        .px_3()
+                                        .pt_2()
+                                        .flex_shrink_0()
+                                        .child(Alert::warning("main-warn-alert", msg)),
+                                )
+                            })
                             .child(animated_page)
                             .child(status_bar),
                     ),

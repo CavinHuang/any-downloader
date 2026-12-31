@@ -25,12 +25,12 @@ fn status_tag(status: usize) -> Tag {
     }
 }
 
-fn bar_color_for(status: usize, p: &Palette) -> u32 {
+fn bar_color_for(status: usize, cx: &App) -> Hsla {
     match status {
-        1 => p.active_bar,
-        4 => p.done_bar,
-        5 => 0xef4444,
-        _ => p.idle_bar,
+        1 => cx.theme().primary,
+        4 => cx.theme().success,
+        5 => cx.theme().danger,
+        _ => cx.theme().muted_foreground,
     }
 }
 
@@ -57,7 +57,12 @@ fn sort_label(sort: usize) -> &'static str {
 
 impl MainView {
     pub(super) fn list(&self, wide: bool, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::of(self.dark);
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let list_bg = cx.theme().colors.list;
+        let list_head = cx.theme().list_head;
+        let canvas_bg = cx.theme().muted;
         let filter_name = STATUS.get(self.filter).copied().unwrap_or("全部");
         let title = if self.filter == 0 {
             "下载列表".to_string()
@@ -88,18 +93,12 @@ impl MainView {
                     .gap(px(10.))
                     .min_w_0()
                     .child(
-                        div()
+                        Label::new(title)
                             .text_size(px(18.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.fg))
-                            .child(title),
+                            .text_color(fg),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.muted))
-                            .child(summary),
-                    ),
+                    .child(Label::new(summary).text_size(px(12.)).text_color(muted)),
             );
 
         let quick_bar = div()
@@ -109,8 +108,8 @@ impl MainView {
             .flex_shrink_0()
             .child(
                 div().flex_1().min_w(px(160.)).child(
-                    field_input(&self.quick_link, self.dark)
-                        .prefix(Icon::new(LucideIcon::Link).small().text_color(rgb(p.muted))),
+                    field_input(&self.quick_link)
+                        .prefix(Icon::new(LucideIcon::Link).small().text_color(muted)),
                 ),
             )
             .child(btn_icon(
@@ -148,33 +147,22 @@ impl MainView {
             .flex_shrink_0()
             .child(
                 div().flex_1().min_w(px(140.)).child(
-                    field_input(&self.input, self.dark).prefix(
-                        Icon::new(LucideIcon::Search)
-                            .small()
-                            .text_color(rgb(p.muted)),
-                    ),
+                    field_input(&self.input)
+                        .prefix(Icon::new(LucideIcon::Search).small().text_color(muted)),
                 ),
             )
-            .child(btn(
-                "list-clear",
-                "清空",
-                false,
-                self.dark,
-                cx,
-                |s, window, cx| {
-                    let had_query = !s.query.is_empty() || !s.input.read(cx).value().is_empty();
-                    s.input.update(cx, |i, cx| i.set_value("", window, cx));
-                    s.query.clear();
-                    if !had_query && s.filter != 0 {
-                        s.filter = 0;
-                        s.notice = "已重置状态筛选".into();
-                    } else {
-                        s.notice = "已清空搜索条件".into();
-                    }
-                    s.confirm = None;
-                    s.refresh();
-                },
-            ))
+            .child(btn("list-clear", "清空", false, cx, |s, window, cx| {
+                let had_query = !s.query.is_empty() || !s.input.read(cx).value().is_empty();
+                s.input.update(cx, |i, cx| i.set_value("", window, cx));
+                s.query.clear();
+                if !had_query && s.filter != 0 {
+                    s.filter = 0;
+                    s.notice = "已重置状态筛选".into();
+                } else {
+                    s.notice = "已清空搜索条件".into();
+                }
+                s.refresh();
+            }))
             .child(btn_icon(
                 "list-sort",
                 LucideIcon::ArrowUpDown,
@@ -183,7 +171,6 @@ impl MainView {
                 cx,
                 |s, _, _| {
                     s.sort = (s.sort + 1) % 3;
-                    s.confirm = None;
                     s.refresh();
                     s.notice = format!("已切换为{}", sort_label(s.sort));
                 },
@@ -222,102 +209,39 @@ impl MainView {
                     .flex_wrap()
                     .items_center()
                     .gap(px(6.))
-                    .child(btn(
-                        "batch-all",
-                        "全选",
-                        false,
-                        self.dark,
-                        cx,
-                        |s, _, _| {
-                            s.confirm = None;
-                            if s.matched.is_empty() {
-                                s.notice = "当前列表无可选项".into();
-                                return;
-                            }
-                            s.selected.extend(s.matched.iter().copied());
-                            s.notice = format!("已全选 {} 项", s.selected.len());
-                        },
-                    ))
-                    .child(btn(
-                        "batch-none",
-                        "取消选择",
-                        false,
-                        self.dark,
-                        cx,
-                        |s, _, _| {
-                            s.confirm = None;
-                            if s.selected.is_empty() {
-                                s.notice = "当前未选择任务".into();
-                            } else {
-                                s.selected.clear();
-                                s.notice = "已清空选择".into();
-                            }
-                        },
-                    ))
-                    .child(btn(
-                        "batch-pause",
-                        "暂停",
-                        false,
-                        self.dark,
-                        cx,
-                        |s, _, _| {
-                            s.batch_apply(3, &[1, 2], "暂停");
-                        },
-                    ))
-                    .child(btn(
-                        "batch-resume",
-                        "恢复",
-                        false,
-                        self.dark,
-                        cx,
-                        |s, _, _| {
-                            s.batch_apply(1, &[2, 3], "恢复");
-                        },
-                    ))
-                    .child(btn(
-                        "batch-retry",
-                        "重试",
-                        false,
-                        self.dark,
-                        cx,
-                        |s, _, _| {
-                            s.batch_apply(1, &[5, 6], "重试");
-                        },
-                    ))
-                    .child(btn(
-                        "batch-cancel",
-                        "取消",
-                        false,
-                        self.dark,
-                        cx,
-                        |s, _, _| {
-                            if s.selected.is_empty() {
-                                s.notice = "请先勾选要取消的任务".into();
-                                return;
-                            }
-                            let n = s
-                                .selected
-                                .iter()
-                                .filter(|&&i| {
-                                    s.tasks
-                                        .get(i)
-                                        .is_some_and(|t| t.status != 4 && t.status != 6)
-                                })
-                                .count();
-                            if n == 0 {
-                                s.confirm = None;
-                                s.notice = "所选任务均已完成或已取消".into();
-                            } else {
-                                s.confirm = Some(usize::MAX);
-                                s.notice.clear();
-                            }
-                        },
-                    )),
+                    .child(btn("batch-all", "全选", false, cx, |s, _, _| {
+                        if s.matched.is_empty() {
+                            s.notice = "当前列表无可选项".into();
+                            return;
+                        }
+                        s.selected.extend(s.matched.iter().copied());
+                        s.notice = format!("已全选 {} 项", s.selected.len());
+                    }))
+                    .child(btn("batch-none", "取消选择", false, cx, |s, _, _| {
+                        if s.selected.is_empty() {
+                            s.notice = "当前未选择任务".into();
+                        } else {
+                            s.selected.clear();
+                            s.notice = "已清空选择".into();
+                        }
+                    }))
+                    .child(btn("batch-pause", "暂停", false, cx, |s, _, _| {
+                        s.batch_apply(3, &[1, 2], "暂停");
+                    }))
+                    .child(btn("batch-resume", "恢复", false, cx, |s, _, _| {
+                        s.batch_apply(1, &[2, 3], "恢复");
+                    }))
+                    .child(btn("batch-retry", "重试", false, cx, |s, _, _| {
+                        s.batch_apply(1, &[5, 6], "重试");
+                    }))
+                    .child(btn("batch-cancel", "取消", false, cx, |s, w, cx| {
+                        s.open_cancel_dialog(usize::MAX, w, cx);
+                    })),
             )
             .child(
                 div()
                     .text_size(px(11.))
-                    .text_color(rgb(p.muted))
+                    .text_color(muted)
                     .truncate()
                     .child(self.notice.clone()),
             );
@@ -333,18 +257,17 @@ impl MainView {
             .px(px(10.))
             .pr(px(16.))
             .flex_shrink_0()
-            .bg(rgb(p.header))
+            .bg(list_head)
             .border_b_1()
-            .border_color(rgb(p.border))
+            .border_color(border)
             .text_size(px(11.5))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(rgb(p.muted))
+            .text_color(muted)
             .child(
                 Checkbox::new("head-check")
                     .checked(all_checked)
                     .indeterminate(some_checked && !all_checked)
                     .on_change(cx.listener(|s, _, _, cx| {
-                        s.confirm = None;
                         let all = !s.matched.is_empty()
                             && s.matched.iter().all(|i| s.selected.contains(i));
                         if all {
@@ -384,7 +307,7 @@ impl MainView {
             );
 
         let body = if self.matched.is_empty() {
-            self.empty_state(&p, cx).into_any_element()
+            self.empty_state(cx).into_any_element()
         } else {
             div()
                 .relative()
@@ -407,9 +330,7 @@ impl MainView {
                     .track_scroll(&self.scroll)
                     .size_full(),
                 )
-                .child(gpui_kit::component::scroll::Scrollbar::vertical(
-                    &self.scroll,
-                ))
+                .child(Scrollbar::vertical(&self.scroll))
                 .into_any_element()
         };
 
@@ -421,19 +342,19 @@ impl MainView {
             .w_full()
             .rounded(px(8.))
             .border_1()
-            .border_color(rgb(p.border))
-            .bg(rgb(p.card))
+            .border_color(border)
+            .bg(list_bg)
             .overflow_hidden()
             .child(table_head)
             .child(body);
 
-        let mut root = div()
+        let main_area = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .bg(rgb(p.bg))
+            .bg(canvas_bg)
             .p(px(12.))
             .gap(px(8.))
             .child(header)
@@ -447,17 +368,13 @@ impl MainView {
                     .into_any_element()
             } else {
                 batch.into_any_element()
-            });
+            })
+            .child(list_card);
 
-        if let Some(bar) = self.confirm_bar(&p, cx) {
-            root = root.child(bar);
-        }
-
-        let main_area = root.child(list_card);
         let drawer = (wide && self.page == 0)
             .then(|| self.detail.filter(|&i| i < self.tasks.len()))
             .flatten()
-            .map(|idx| self.detail_drawer(idx, &p, cx));
+            .map(|idx| self.detail_drawer(idx, cx));
         if let Some(drawer) = drawer {
             div()
                 .flex()
@@ -465,7 +382,7 @@ impl MainView {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                .bg(rgb(p.bg))
+                .bg(canvas_bg)
                 .child(main_area)
                 .child(drawer)
                 .into_any_element()
@@ -522,7 +439,13 @@ impl MainView {
         self.notice = format!("演示模式：已快速添加 {name}");
     }
 
-    fn detail_drawer(&self, idx: usize, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn detail_drawer(&self, idx: usize, cx: &mut Context<Self>) -> AnyElement {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let list_head = cx.theme().list_head;
+        let card_bg = cx.theme().group_box;
+        let canvas_bg = cx.theme().muted;
         let real = self.service.is_some();
         let item = &self.tasks[idx];
         let dir = if real {
@@ -545,16 +468,15 @@ impl MainView {
             .gap(px(6.))
             .px(px(12.))
             .py(px(10.))
-            .bg(rgb(p.header))
+            .bg(list_head)
             .border_b_1()
-            .border_color(rgb(p.border))
+            .border_color(border)
             .flex_shrink_0()
             .child(
-                div()
+                Label::new("任务详情")
                     .text_size(px(14.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.fg))
-                    .child("任务详情"),
+                    .text_color(fg),
             )
             .child(
                 div()
@@ -586,7 +508,7 @@ impl MainView {
                             })),
                     ),
             );
-        let status_color = bar_color_for(item.status, p);
+        let status_color = bar_color_for(item.status, cx);
         let mut body = div()
             .flex()
             .flex_col()
@@ -606,7 +528,7 @@ impl MainView {
                             .truncate()
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.fg))
+                            .text_color(fg)
                             .child(item.name.clone()),
                     )
                     .child(status_tag(item.status)),
@@ -617,7 +539,7 @@ impl MainView {
                     .flex_col()
                     .gap(px(4.))
                     .text_size(px(11.5))
-                    .text_color(rgb(p.muted))
+                    .text_color(muted)
                     .child(format!("来源：{}", item.url))
                     .child(format!("目录：{save_dir}")),
             )
@@ -632,13 +554,13 @@ impl MainView {
                             .items_center()
                             .justify_between()
                             .text_xs()
-                            .child(div().text_color(rgb(p.muted)).child("当前进度"))
+                            .child(Label::new("当前进度").text_xs().text_color(muted))
                             .child(
                                 div()
                                     .font_family(MONO_FONT)
                                     .text_size(px(12.5))
                                     .font_semibold()
-                                    .text_color(rgb(p.fg))
+                                    .text_color(fg)
                                     .child(format!("{}%", item.percent)),
                             ),
                     )
@@ -646,12 +568,12 @@ impl MainView {
                         Progress::new(("dr-prog", idx))
                             .small()
                             .value(item.percent.min(100) as f32)
-                            .color(rgb(status_color)),
+                            .color(status_color),
                     )
                     .children(
                         real.then(|| self.stats(idx))
                             .filter(|s| !s.is_empty())
-                            .map(|s| div().text_xs().text_color(rgb(p.muted)).child(s)),
+                            .map(|s| div().text_xs().text_color(muted).child(s)),
                     ),
             )
             .child(
@@ -712,10 +634,10 @@ impl MainView {
             .w(px(344.))
             .flex_1()
             .min_h_0()
-            .rounded(px(12.))
+            .rounded(cx.theme().radius_lg)
             .border_1()
-            .border_color(rgb(p.border))
-            .bg(rgb(p.card))
+            .border_color(border)
+            .bg(card_bg)
             .shadow_lg()
             .overflow_hidden()
             .flex()
@@ -743,7 +665,7 @@ impl MainView {
             .h_full()
             .py(px(12.))
             .pr(px(12.))
-            .bg(rgb(p.bg))
+            .bg(canvas_bg)
             .flex()
             .flex_col()
             .flex_shrink_0()
@@ -752,7 +674,6 @@ impl MainView {
     }
 
     fn batch_apply(&mut self, next: usize, allow: &[usize], verb: &str) {
-        self.confirm = None;
         if self.selected.is_empty() {
             self.notice = format!("请先勾选要{verb}的任务");
             return;
@@ -827,9 +748,17 @@ impl MainView {
         };
     }
 
-    fn confirm_bar(&self, p: &Palette, cx: &mut Context<Self>) -> Option<Div> {
-        let target = self.confirm?;
+    pub(super) fn open_cancel_dialog(
+        &mut self,
+        target: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (msg, batch) = if target == usize::MAX {
+            if self.selected.is_empty() {
+                self.notice = "请先勾选要取消的任务".into();
+                return;
+            }
             let n = self
                 .selected
                 .iter()
@@ -840,7 +769,8 @@ impl MainView {
                 })
                 .count();
             if n == 0 {
-                return None;
+                self.notice = "所选任务均已完成或已取消".into();
+                return;
             }
             let tip = if self.service.is_some() {
                 "将停止下载并保留记录"
@@ -849,142 +779,111 @@ impl MainView {
             };
             (format!("确认取消已选 {n} 项任务？{tip}"), true)
         } else {
-            let name = self.tasks.get(target)?.name.as_str();
-            (format!("确认取消任务「{name}」？"), false)
+            let Some(task) = self.tasks.get(target) else {
+                return;
+            };
+            (format!("确认取消任务「{}」？", task.name), false)
         };
-
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.))
-                .px(px(10.))
-                .py(px(6.))
-                .flex_shrink_0()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(rgb(p.active_bar))
-                .bg(rgb(p.header))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(rgb(p.fg))
-                        .child(msg),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .flex_shrink_0()
-                        .child(btn_danger(
-                            "confirm-ok",
-                            "确认取消",
-                            true,
-                            self.dark,
-                            cx,
-                            move |s, _, _| {
-                                if s.service.is_some() {
-                                    s.confirm = None;
-                                    if batch {
-                                        let ids: Vec<usize> = s
-                                            .selected
-                                            .iter()
-                                            .copied()
-                                            .filter(|&i| {
-                                                s.tasks
-                                                    .get(i)
-                                                    .is_some_and(|t| t.status != 4 && t.status != 6)
-                                            })
-                                            .collect();
-                                        let total = ids.len();
-                                        if total == 0 {
-                                            s.notice = "所选任务均已完成或已取消".into();
-                                        } else {
-                                            let mut sent = 0usize;
-                                            let mut err = None;
-                                            if let Some(svc) = s.service.as_ref() {
-                                                for i in ids {
-                                                    let Some(r) = s.records.get(i) else {
-                                                        continue;
-                                                    };
-                                                    match svc.send(Action::Control {
-                                                        id: r.id.clone(),
-                                                        next: 6,
-                                                    }) {
-                                                        Ok(()) => sent += 1,
-                                                        Err(e) => {
-                                                            err = Some(e);
-                                                            break;
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            let unsent = total - sent;
-                                            s.notice = if unsent == 0 {
-                                                format!("已提交取消 {sent} 项任务")
-                                            } else if let Some(e) = err {
-                                                format!(
-                                                    "已提交取消 {sent} 项，未提交 {unsent} 项：{e}"
-                                                )
-                                            } else {
-                                                format!("已提交取消 {sent} 项，未提交 {unsent} 项")
-                                            };
-                                        }
-                                    } else if s
-                                        .tasks
-                                        .get(target)
-                                        .is_some_and(|t| t.status != 4 && t.status != 6)
-                                    {
-                                        s.control(target, 6);
-                                    } else {
-                                        s.notice = "任务已完成或已取消".into();
-                                    }
-                                    return;
-                                }
-                                let mut n = 0usize;
-                                if batch {
-                                    for &i in &s.selected {
-                                        if let Some(t) = s.tasks.get_mut(i)
-                                            && t.status != 4
-                                            && t.status != 6
-                                        {
-                                            t.status = 6;
-                                            n += 1;
-                                        }
-                                    }
-                                } else if let Some(t) = s.tasks.get_mut(target)
-                                    && t.status != 4
-                                    && t.status != 6
-                                {
-                                    t.status = 6;
-                                    n = 1;
-                                }
-                                s.confirm = None;
-                                s.refresh();
-                                s.notice = format!("已取消 {n} 项任务");
-                            },
-                        ))
-                        .child(btn(
-                            "confirm-no",
-                            "放弃",
-                            false,
-                            self.dark,
-                            cx,
-                            |s, _, _| {
-                                s.confirm = None;
-                                s.notice = "已放弃取消操作".into();
-                            },
-                        )),
-                ),
-        )
+        let weak = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let wk = weak.clone();
+            alert
+                .confirm()
+                .centered()
+                .title("确认取消下载")
+                .description(msg.clone())
+                .ok_text("确认取消")
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("返回")
+                .on_ok(move |_, _, cx| {
+                    let _ = wk.update(cx, |s, cx| {
+                        s.execute_cancel(target, batch);
+                        cx.notify();
+                    });
+                    true
+                })
+        });
     }
 
-    fn empty_state(&self, _p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn execute_cancel(&mut self, target: usize, batch: bool) {
+        if self.service.is_some() {
+            if batch {
+                let ids: Vec<usize> = self
+                    .selected
+                    .iter()
+                    .copied()
+                    .filter(|&i| {
+                        self.tasks
+                            .get(i)
+                            .is_some_and(|t| t.status != 4 && t.status != 6)
+                    })
+                    .collect();
+                let total = ids.len();
+                if total == 0 {
+                    self.notice = "所选任务均已完成或已取消".into();
+                } else {
+                    let mut sent = 0usize;
+                    let mut err = None;
+                    if let Some(svc) = self.service.as_ref() {
+                        for i in ids {
+                            let Some(r) = self.records.get(i) else {
+                                continue;
+                            };
+                            match svc.send(Action::Control {
+                                id: r.id.clone(),
+                                next: 6,
+                            }) {
+                                Ok(()) => sent += 1,
+                                Err(e) => {
+                                    err = Some(e);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    let unsent = total - sent;
+                    self.notice = if unsent == 0 {
+                        format!("已提交取消 {sent} 项任务")
+                    } else if let Some(e) = err {
+                        format!("已提交取消 {sent} 项，未提交 {unsent} 项：{e}")
+                    } else {
+                        format!("已提交取消 {sent} 项，未提交 {unsent} 项")
+                    };
+                }
+            } else if self
+                .tasks
+                .get(target)
+                .is_some_and(|t| t.status != 4 && t.status != 6)
+            {
+                self.control(target, 6);
+            } else {
+                self.notice = "任务已完成或已取消".into();
+            }
+            return;
+        }
+        let mut n = 0usize;
+        if batch {
+            for &i in &self.selected {
+                if let Some(t) = self.tasks.get_mut(i)
+                    && t.status != 4
+                    && t.status != 6
+                {
+                    t.status = 6;
+                    n += 1;
+                }
+            }
+        } else if let Some(t) = self.tasks.get_mut(target)
+            && t.status != 4
+            && t.status != 6
+        {
+            t.status = 6;
+            n = 1;
+        }
+        self.refresh();
+        self.notice = format!("已取消 {n} 项任务");
+    }
+
+    fn empty_state(&self, cx: &mut Context<Self>) -> AnyElement {
         let has_tasks = !self.tasks.is_empty();
         let title = if has_tasks {
             "没有匹配的任务"
@@ -1010,7 +909,6 @@ impl MainView {
                     s.filter = 0;
                     s.query.clear();
                     s.input.update(cx, |i, cx| i.set_value("", window, cx));
-                    s.confirm = None;
                     s.refresh();
                     s.notice = "已重置筛选条件".into();
                 },
@@ -1047,11 +945,16 @@ impl MainView {
     }
 
     fn task_row(&self, pos: usize, idx: usize, wide: bool, cx: &mut Context<Self>) -> AnyElement {
-        let p = Palette::of(self.dark);
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let row_bg = cx.theme().colors.list;
+        let row_hover = cx.theme().list_hover;
+        let row_active = cx.theme().list_active;
         let item = &self.tasks[idx];
         let checked = self.selected.contains(&idx);
         let pct = item.percent.min(100);
-        let bar_c = bar_color_for(item.status, &p);
+        let bar_c = bar_color_for(item.status, cx);
         let real = self.service.is_some();
         let rec_id = real
             .then(|| self.records.get(idx).map(|r| r.id.clone()))
@@ -1104,7 +1007,6 @@ impl MainView {
                     s.selected.insert(idx);
                 }
                 s.last_clicked_pos = Some(pos);
-                s.confirm = None;
                 cx.notify();
             }));
 
@@ -1139,7 +1041,7 @@ impl MainView {
                             .truncate()
                             .text_size(px(13.5))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(p.fg))
+                            .text_color(fg)
                             .child(item.name.clone()),
                     ),
             );
@@ -1182,7 +1084,7 @@ impl MainView {
                     .w_full()
                     .truncate()
                     .text_size(px(11.5))
-                    .text_color(rgb(p.muted))
+                    .text_color(muted)
                     .child(display_sub),
             );
         }
@@ -1198,7 +1100,7 @@ impl MainView {
                     Progress::new(("row-prog", idx))
                         .small()
                         .value(pct as f32)
-                        .color(rgb(bar_c)),
+                        .color(bar_c),
                 ),
             )
             .child(
@@ -1206,7 +1108,7 @@ impl MainView {
                     .w(px(34.))
                     .font_family(MONO_FONT)
                     .text_size(px(11.5))
-                    .text_color(rgb(p.muted))
+                    .text_color(muted)
                     .child(format!("{pct}%")),
             );
 
@@ -1225,7 +1127,6 @@ impl MainView {
                 act_primary,
                 cx,
                 move |s, w, _| {
-                    s.confirm = None;
                     let st = match s.tasks.get(idx) {
                         Some(t) => t.status,
                         None => return,
@@ -1299,9 +1200,9 @@ impl MainView {
             .flex_shrink_0()
             .overflow_hidden()
             .border_b_1()
-            .border_color(rgb(p.border))
-            .bg(rgb(if checked { p.header } else { p.card }))
-            .hover(|s| s.bg(rgb(p.header)))
+            .border_color(border)
+            .bg(if checked { row_active } else { row_bg })
+            .hover(move |s| s.bg(row_hover))
             .context_menu(move |mut menu, _w, _cx| {
                 if let Some(tid) = rec_id.clone() {
                     let wk = weak.clone();
@@ -1409,9 +1310,9 @@ impl MainView {
                         PopupMenuItem::new("取消任务")
                             .icon(LucideIcon::X)
                             .danger()
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, w, cx| {
                                 let _ = wk.update(cx, |s, cx| {
-                                    s.confirm = Some(idx);
+                                    s.open_cancel_dialog(idx, w, cx);
                                     cx.notify();
                                 });
                             }),
@@ -1422,10 +1323,9 @@ impl MainView {
                         PopupMenuItem::new("移除记录")
                             .icon(LucideIcon::Trash)
                             .danger()
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, w, cx| {
                                 let _ = wk.update(cx, |s, cx| {
-                                    s.detail = None;
-                                    s.ops_confirm_remove(&tid);
+                                    s.ops_open_remove_dialog(&tid, w, cx);
                                     cx.notify();
                                 });
                             }),

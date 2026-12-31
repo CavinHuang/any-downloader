@@ -4,7 +4,7 @@ Windows x64 解压后直接运行 `anything-native-preview.exe`（已嵌入应�
 
 ## 已接入能力
 
-- **完整 `gpui-kit` 架构与壳层（`gpui-kit = "=1.2.0"`）**：主窗口与两个独立弹窗均由 `Root` 托管（统一承载浮层菜单、`Notification` 通知与提示框），采用无边框 `TitleBar`（含侧边栏折叠按钮、Logo、预览标签、`Kbd` 快捷键提示、主题切换与窗口控制三键）、可动画折叠 `Sidebar`（`Ctrl+B`，Lucide 图标与等宽计数徽标）及底部 `StatusBar`；统一 `Microsoft YaHei UI` / `Consolas` 字体体系与深浅双主题 `Theme::update` 品牌令牌同步，接入 `Button`、`Switch`、`Checkbox`、`TabBar::segmented`、`Progress`、`Tag::color(ColorName::...)`、`Empty`、`Alert`、`Separator`、原生 `ContextMenuExt` + `PopupMenuItem`、`AllAssets` 完整 Lucide 图标集及 `EffectTransition` 动效（基准模式自动跳过）。
+- **纯原生 `gpui-kit` 架构与壳层（`gpui-kit = "=1.2.0"`）**：主窗口与两个独立弹窗均采用 `gpui_kit::open_window` 托管的**单层 `Root`**（零双层 `Root::new`，统一承载浮层菜单、`AlertDialog`、`Notification` 通知）；主题完全迁移为嵌入式 `src/theme.json` + `ThemeRegistry` + `ActiveTheme` (`cx.theme()`)（零自定义 `Palette` / `rgb(p.xxx)` 残留），浅色/深色模式一键同步并保持 DWM 标题栏一致；壳层采用无边框 `TitleBar`（含侧边栏折叠按钮、Logo、预览标签、`Kbd` 快捷键提示、主题切换与窗口控制三键）、可动画折叠 `Sidebar`（`Ctrl+B`，Lucide 图标与等宽计数徽标）及底部 `StatusBar`；统一 `Microsoft YaHei UI` / `Consolas` 字体体系，全面使用 `GroupBox::fill()`、`v_form()` / `field()` / `Label`、`NumberInput`、`DescriptionList`、`AlertDialog`（`ButtonVariant::Danger`）、`Button`、`Switch`、`Checkbox`、`TabBar::segmented`、`Progress`、`Tag::color(ColorName::...)`、`Empty`、`Alert`、`Separator`、`Scrollbar`、原生 `ContextMenuExt` + `PopupMenuItem`、`AllAssets` 完整 Lucide 图标集及 `EffectTransition` 动效（基准模式自动跳过）。
 - **下载与任务列表**：HTTP/HTTPS、HLS/DASH、批量添加与去重、断点续传、暂停/恢复/重试/取消、批量操作、搜索/筛选/排序、万条虚拟列表；支持顶部单步快速添加栏（回车立即下载或唤起独立确认弹窗）、官方矢量图标、行副标题文件大小展示、已完成任务一键 `打开目录`、`Shift` 范围多选、原生分组右键菜单，以及快捷键（`Ctrl+B` 折叠侧栏、`Ctrl+L` 聚焦快速添加、`Space` 暂停/恢复、`Delete` 取消、`Esc` 逐层关闭）。
 - **任务高级操作**（宽屏右侧**浮岛化任务详情卡片**，带四周留白、圆角与阴影，展开时自动隐藏列表速度列避免截断）：打开所在目录、复制链接、载入当前信息、重命名、更新直链（暂停态）、优先级调整、排队任务置顶/上移/下移/置底、下载中单任务实时限速、已完成任务 SHA-256 校验，以及仅清理临时残留且保留成品文件的安全移除。
 - **资源嗅探与探测**：真实网页媒体嗅探（下载自动携带 Referer）、m3u8/mpd 直链入队、yt-dlp 单视频格式与播放列表探测（需本机可用 yt-dlp）。
@@ -33,7 +33,8 @@ Windows x64 解压后直接运行 `anything-native-preview.exe`（已嵌入应�
 - 正式安装包（NSIS/DMG/AppImage）、代码签名/公证与生产 minisign 自动更新发布链路尚未接入（正式版 `v0.8.3` 保持不变）。
 - 尚未完成 macOS / Linux 实机验证、多显示器/跨 DPI（100%–200%）及微软拼音 IME 候选窗动态验收。
 - 同口径 Tauri `dl-app.exe` 与 GPUI 隔离对比及 GPUI **60 s × 3 轮** `10,000/32` 帧率长跑已完成（参见 [性能基准报告](../docs/gpui/perf-benchmark.md)）；硬件级 ETW/PresentMon GPU 呈现时间戳与输入到绘制延迟仍待按需补测。
-- 末轮 4 项轻微 UI 细节（代理非自定义禁用底色、高级页底边留白、`860×540` 左侧栏完整可见与滚动提示、异常/重复实例琥珀色提示点）、独立确认/进度弹窗、全面 UI/UX 精修（浮岛化详情面板、平滑矢量速率曲线、快速添加栏、原生右键菜单、Shift 多选、KB/s 限速、托盘/桥接/令牌持久化）以及完整 `gpui-kit = "=1.2.0"` 组件/壳层/动效迁移均已实现并通过独立 UI 复核（20/20 通过，见 [迁移记录](../docs/gpui/status.md)）。
+- 末轮 4 项轻微 UI 细节（代理非自定义禁用底色、高级页底边留白、`860×540` 左侧栏完整可见与滚动提示、异常/重复实例琥珀色提示点）、独立确认/进度弹窗、全面 UI/UX 精修（浮岛化详情面板、平滑矢量速率曲线、快速添加栏、原生右键菜单、Shift 多选、KB/s 限速、托盘/桥接/令牌持久化）以及彻底的 `gpui-kit = "=1.2.0"` 迁移（嵌入式 `theme.json` + `ThemeRegistry` + `cx.theme()`、单层 `Root`、`GroupBox`、`v_form`/`field`/`Label`、`NumberInput`、`DescriptionList`、`AlertDialog`、`Scrollbar`、零 `Palette`/`Root::new` 残留）均已实现并通过独立 UI 复核（20/20 通过，见 [迁移记录](../docs/gpui/status.md)）。
+- 已知轻微非阻塞打磨项：`06` 代理禁用输入框在纯主题默认下灰底偏淡、`14` 列表默认自动隐藏滚动条、以及尚未抓拍 `AlertDialog` 打开态截图（仅通过编译与逻辑路径核验）。
 
 ## 打包与源码构建
 

@@ -10,7 +10,7 @@
 |D03|Windows 独立预览接入 dl-engine|本地 HTTP 闭环通过，积压与异常退出待补测|U03 七张截图初检通过|
 |D04–05|全功能接入已交付（高级操作/嗅探/HLS/确认流）|C04–05 本地集成 28 项通过，异常强杀与媒体合并全集待补测|U04–05 静态复核无硬性阻断，动态/IME/多 DPI 待补|
 |D06–07|设置持久化/诊断/扩展 HTTP 桥接与桌面集成已交付|本地协议/隔离/注册表未污染已核，跨平台与无闪窗待补|U06 静态复核无硬性阻断，U07 托盘与重连待实测|
-|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（全面迁移至 `gpui-kit = "=1.2.0"` 组件/壳层/动效体系，保留独立确认/进度弹窗、浮岛化详情面板、平滑矢量速率曲线、隔离 Tauri 对比与 [检查表](release-checklist.md)）|C08–09 Windows 本地全检通过（`native-ui` 45 / 工作区 201）；跨平台 CI 与正式签名待执行|U08–09 全面 `gpui-kit` 迁移独立 UI 复核 **20/20 通过**（0 阻断）；跨 DPI/IME/macOS/Linux 待测|
+|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（彻底迁移至 `gpui-kit = "=1.2.0"`：`theme.json` + `ThemeRegistry` + `cx.theme()`、单层 `Root`、`GroupBox`/`v_form`/`NumberInput`/`DescriptionList`/`AlertDialog`/`Scrollbar`，零 `Palette`/`Root::new` 残留）|C08–09 Windows 本地全检通过（`native-ui` 46 / 工作区 201）；跨平台 CI 与正式签名待执行|U08–09 彻底 `gpui-kit` 迁移独立 UI 复核 **20/20 通过**（0 阻断）；跨 DPI/IME/macOS/Linux 待测|
 
 ## C00 · Codex 独立复核
 
@@ -206,3 +206,30 @@ Antigravity 两条开发线并行交付，Codex 复审后集成。Windows 标题
   - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
   - `.smoke/Anything-GPUI-full-windows-x64.zip`（`16,304,043` bytes）：SHA256 `76F2F6B755326CBBD2E88A4B42BF71CE8ECD0A555A5CD335BFA9CB12BBC6256E`
   - `.smoke/Anything-GPUI-full-screenshots.zip`（20 张 PNG，`1,364,585` bytes）：SHA256 `7659D4EBCA5FE606155FC4DFD426210FDA5A570A0F9141735C2FFAC9AAEED1BC`
+
+## 2026-12-31 · 彻底完成 `gpui-kit = "=1.2.0"` 迁移（`theme.json`、单层 `Root`、零 `Palette` 残留）
+
+在 `feature/gpui-0.9` 上彻底移除自建 `Palette`、手写 `rgb(p.xxx)` / `rgb(0x...)` / `rgba(...)` 以及双层 `Root::new(...)`，将 `native-ui` 全部 14 个 UI 源码文件与嵌入式主题定义（`native-ui/src/theme.json`）切换为 `gpui-kit = "=1.2.0"` 原生体系（`native-ui/Cargo.toml`、`crates/dl-*`、`src-tauri/*`、`main` 均未改动，未推送）。
+
+- **主题与根容器重构**：
+  - `native-ui/src/theme.json`（新）：完整的 `ThemeSet` 嵌入式定义（`Anything Light` 与 `Anything Dark`），含字号（`13px` / `12px`）、圆角（`7` / `12`）、阴影与全部组件颜色令牌（浅色 `switch.background` 加深至 `#94a3b8`），并新增单测 `tests::theme_json_parses_light_and_dark_defaults`。
+  - `native-ui/src/main.rs`、`shell.rs`、`popups.rs`：启动时调用 `init_app_theme` 注册 `theme.json` 至 `ThemeRegistry` 并同步 `Theme::update`；主窗口及两个独立弹窗均直接由 `gpui_kit::open_window` 托管**单层 `Root`**（移除全部内层 `Root::new(...)` 与临时 `Arc<Mutex<Option<...>>>` 槽位）；删除 `struct Palette` / `Palette::of`。
+- **全量组件收口与 Bug 修复**：
+  - `shell.rs`、`live.rs`、`list.rs`、`ops.rs`、`flows.rs`、`prefs.rs`、`desktop.rs`、`capture.rs`、`net.rs`、`bridge.rs`、`popups.rs`、`tools.rs`、`network.rs`：卡片统一迁移至 `GroupBox::fill()`（`panel_box`），表单统一迁移至 `v_form()` / `field()` / `Label`，任务取消与移除确认统一迁移至原生 `AlertDialog`（`ButtonVariant::Danger`），关于页与进度弹窗指标迁移至 `DescriptionList`，并发/分片步进器迁移至原生 `NumberInput`，双实例锁定提示增加顶部 `Alert::warning` 横幅，`停止桥接` 改用 `LucideIcon::CircleStop`，长路径输入框移除 `.cleanable(true)`（`path_input`），全局限速框收窄为 `196px` 并加 `KB/s` 后缀，`prefs-tabs` 与 `prefs-proxy-mode` 贴合内容宽度，速率曲线改用 `cx.theme().primary` / `cx.theme().chart_grid` + `.opacity(...)`。
+  - **`prefs.rs` 真实缺陷修复**：`gpui-base 1.2.0` 的 `NumberInput` 步进使用 `replace_text_in_range_silent` 而不触发 `InputEvent::Change`，导致点击 `+`/`-` 后保存仍读取旧值；现已在 `save_settings` 中直接解析并校验 `limit_input`（1–16）与 `seg_input`（1–32）。
+- **静态审计与自动化验证**：
+  - 静态残留扫描（`struct Palette|Palette::of|rgb\(p\.|Root::new`）：**0 匹配**；UI 源码无 `rgb(0x...)` / `rgba(...)`。
+  - `native-ui`：`cargo +1.100.1 fmt --check`、`rustfmt +1.100.1 --edition 2024 --check src/shell.rs src/list.rs src/flows.rs src/tools.rs src/network.rs`、`cargo +1.100.1 clippy --release --locked --all-targets -- -D warnings` 全部零警告通过；测试 **46 passed, 0 failed, 0 ignored**；`cargo +1.100.1 build --release --locked` 通过。
+  - 三套 Windows QA 脚本全部退出码 `0`：
+    - `capture.py`（已限制 `click_blue` 最大宽度 `260px` 并校准新坐标）：`01`–`13`、`20` 刷新完成，`demo.bin` 逐字节校验一致，`03-sniff-live.png` 正确发现 4 条本地资源，无 `AnythingGPUIpreview` 注册表残留，日志干净。
+    - `qa_popups.py`：`16`–`19` 刷新完成（校准 `探测大小` 坐标），显示 **`2.0 MB` / `application/octet-stream` / `支持断点续传`**，主窗全程保持最小化，**58%** 平滑曲线与 `popup-demo.bin` 逐字节校验通过，关闭弹窗不退出进程，日志干净。
+    - `qa_dynamic.py`（校准 `NumberInput` `+` 按钮实测坐标）：`U01` 多分辨率深浅主题、`U02+U03` 万条滚动/搜索/快捷键、`U06` `max_concurrent=2` 持久化重载、`U07` 双实例锁（顶部 `Alert::warning` + CLI 退出码 `2`）及 SQLite `integrity_check == ok` 全部通过，日志干净。
+- **独立只读 UI 复核**：
+  - 独立审查员 `47f954a6-79f8-40b9-92ea-c6ada1e7d5af`（未读取源码）逐张审阅全部 20 张 `.smoke/d04/*.png`（`01`–`20`）：结论 **`PASS（20/20 通过，阻断项：0）`**；上轮 7 条建议中 6 条改动项全部验证通过，第 7 条（`14-min-860x540` 自动隐藏滚动条）属可接受的默认交互风格。
+  - 诚实记录未覆盖/非阻塞备注：本批 20 张截图未包含 `AlertDialog` 打开态画面；非阻塞轻微建议包括 `06-settings-proxy.png` 禁用输入框背景在纯主题默认下灰底偏淡、`12`/`16`/`17` 单行长路径常规右边缘裁切、`NumberInput` 宽度略宽、`15` 顶部与底栏提示文本重复及 `20` 菜单与副标题间距略紧凑（约 3–4px）。
+- **更新后产物与校验和**：
+  - `E:\cargo-target\release\anything-native-preview.exe`（`44,667,392` bytes）：SHA256 `5A61581E195132612F352E490FD4CB2B445E885641566B099873069F50A3D519`
+  - `.smoke/dist/Anything-GPUI-v0.9.0-preview.1-windows-x64.zip`（`16,416,742` bytes）：SHA256 `652763B2EFBC88B4C54073DAA56DAEDCDFD29965A2022122CC4CC663343F17CB`
+  - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
+  - `.smoke/Anything-GPUI-full-windows-x64.zip`（`16,416,742` bytes）：SHA256 `652763B2EFBC88B4C54073DAA56DAEDCDFD29965A2022122CC4CC663343F17CB`
+  - `.smoke/Anything-GPUI-full-screenshots.zip`（20 张 PNG，`1,367,093` bytes）：SHA256 `89572FE78CB182DF4EBC4C23E93FC641EA17E059F58B8337A108C9394E6CBF22`

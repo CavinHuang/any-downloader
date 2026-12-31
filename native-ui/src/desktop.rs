@@ -83,25 +83,26 @@ impl MainView {
         }
     }
 
-    pub(super) fn sys_panel(&self, cx: &mut Context<Self>) -> Div {
-        let p = Palette::of(self.dark);
+    pub(super) fn sys_panel(&self, cx: &mut Context<Self>) -> GroupBox {
+        let fg = cx.theme().foreground;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let surface = cx.theme().list_head;
         let d = &self.desktop;
         let tray_on = d.tray.is_some();
         let close_hide = tray_on && d.close_to_tray_armed.load(Ordering::Acquire);
 
-        let mut card = panel(&p)
+        let mut card = panel(cx)
             .child(
-                div()
+                Label::new("桌面集成（可选）")
                     .text_sm()
                     .font_semibold()
-                    .text_color(rgb(p.fg))
-                    .child("桌面集成（可选）"),
+                    .text_color(fg),
             )
             .child(
-                div()
+                Label::new("所有桌面能力均需手动启用；不会擅自修改系统配置或自动开始下载。")
                     .text_xs()
-                    .text_color(rgb(p.muted))
-                    .child("所有桌面能力均需手动启用；不会擅自修改系统配置或自动开始下载。"),
+                    .text_color(muted),
             );
 
         if platform::SUPPORTED {
@@ -131,7 +132,6 @@ impl MainView {
                         "desktop-hide-now",
                         "立即隐藏到托盘",
                         false,
-                        self.dark,
                         cx,
                         |s, w, _cx| s.hide_to_tray(w),
                     )
@@ -154,16 +154,15 @@ impl MainView {
                         div()
                             .font_family(MONO_FONT)
                             .text_size(px(11.5))
-                            .text_color(rgb(p.muted))
+                            .text_color(muted)
                             .child("HKCU\\...\\Run (AnythingGPUIpreview)"),
                     ),
             );
         } else {
             card = card.child(
-                div()
+                Label::new("系统托盘与开机自启仅在 Windows 平台可用，当前平台已自动降级。")
                     .text_xs()
-                    .text_color(rgb(p.muted))
-                    .child("系统托盘与开机自启仅在 Windows 平台可用，当前平台已自动降级。"),
+                    .text_color(muted),
             );
         }
 
@@ -203,7 +202,6 @@ impl MainView {
                         "desktop-clip-scan",
                         "检测剪贴板",
                         false,
-                        self.dark,
                         cx,
                         |s, _w, cx| s.poll_clipboard(cx, true),
                     )
@@ -217,17 +215,16 @@ impl MainView {
                 div()
                     .p_2()
                     .rounded_md()
-                    .bg(rgb(p.header))
+                    .bg(surface)
                     .border_1()
-                    .border_color(rgb(p.border))
+                    .border_color(border)
                     .flex()
                     .flex_col()
                     .gap_2()
                     .child(
-                        div()
+                        Label::new(format!("检测到链接：{}", clip_preview(url)))
                             .text_xs()
-                            .text_color(rgb(p.fg))
-                            .child(format!("检测到链接：{}", clip_preview(url))),
+                            .text_color(fg),
                     )
                     .child(
                         line()
@@ -235,7 +232,6 @@ impl MainView {
                                 "desktop-clip-fill",
                                 "填入新建草稿",
                                 true,
-                                self.dark,
                                 cx,
                                 |s, w, cx| s.fill_clip_draft(w, cx),
                             ))
@@ -243,7 +239,6 @@ impl MainView {
                                 "desktop-clip-dismiss",
                                 "忽略",
                                 false,
-                                self.dark,
                                 cx,
                                 |s, _w, _cx| {
                                     s.desktop.clip_suggestion = None;
@@ -255,12 +250,7 @@ impl MainView {
         }
 
         if !d.status_msg.is_empty() {
-            card = card.child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(p.muted))
-                    .child(d.status_msg.clone()),
-            );
+            card = card.child(Label::new(d.status_msg.clone()).text_xs().text_color(muted));
         }
         card
     }

@@ -15,14 +15,14 @@ impl UiTx {
     }
 }
 
-pub(super) fn live_page(title: &'static str, subtitle: &str, body: Div, p: &Palette) -> AnyElement {
+pub(super) fn live_page(title: &'static str, subtitle: &str, body: Div, cx: &App) -> AnyElement {
     super::flows::page_frame(
         title,
         title,
         subtitle.to_string(),
         div(),
         "",
-        p,
+        cx,
         vec![
             body.flex()
                 .flex_col()
@@ -34,17 +34,8 @@ pub(super) fn live_page(title: &'static str, subtitle: &str, body: Div, p: &Pale
     .into_any_element()
 }
 
-pub(super) fn panel(p: &Palette) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .p(px(14.0))
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(rgb(p.border))
-        .bg(rgb(p.card))
-        .text_color(rgb(p.fg))
+pub(super) fn panel(cx: &App) -> GroupBox {
+    panel_box(cx)
 }
 
 pub(super) fn line() -> Div {
@@ -111,7 +102,6 @@ impl MainView {
                 self.index.insert(record.id.clone(), idx);
             }
             self.selected.clear();
-            self.confirm = None;
             self.detail = None;
             self.popups.targets.remove(id);
             self.refresh();
