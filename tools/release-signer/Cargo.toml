@@ -1,0 +1,13 @@
+[workspace]
+
+[package]
+name = "release-signer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+base64 = "0.22"
+minisign = "0.7"
+minisign-verify = "0.2.5"
+serde_json = "1"

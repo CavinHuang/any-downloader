@@ -1,0 +1,135 @@
+name: GPUI CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - "feature/gpui-*"
+    paths:
+      - "native-ui/**"
+      - "crates/**"
+      - "extension/**"
+      - "scripts/package-gpui.ps1"
+      - "scripts/package-gpui-macos.sh"
+      - "scripts/package-gpui-linux.sh"
+      - "scripts/gpui-installer.nsi"
+      - "tools/release-signer/**"
+      - ".github/workflows/gpui-ci.yml"
+  pull_request:
+    paths:
+      - "native-ui/**"
+      - "crates/**"
+      - "extension/**"
+      - "scripts/package-gpui.ps1"
+      - "scripts/package-gpui-macos.sh"
+      - "scripts/package-gpui-linux.sh"
+      - "scripts/gpui-installer.nsi"
+      - "tools/release-signer/**"
+      - ".github/workflows/gpui-ci.yml"
+
+jobs:
+  native-ui:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: anything-downloader-windows-x64
+            packager: windows
+          - os: macos-latest
+            artifact: anything-downloader-macos-arm64
+            packager: macos
+          - os: ubuntu-22.04
+            artifact: anything-downloader-linux-x64
+            packager: linux
+            linux: true
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux GPUI build dependencies
+        if: matrix.linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan-dev libfontconfig1-dev libfreetype6-dev libssl-dev pkg-config rsync zip curl
+
+      - name: Install Rust 1.100.1
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native-ui
+
+      - name: Format check
+        working-directory: native-ui
+        run: |
+          cargo fmt --check
+          rustfmt --edition 2024 --check src/shell.rs
+
+      - name: Clippy
+        working-directory: native-ui
+        run: cargo clippy --release --locked --all-targets -- -D warnings
+
+      - name: Test
+        working-directory: native-ui
+        run: cargo test --release --locked
+
+      - name: Build release
+        working-directory: native-ui
+        run: cargo build --release --locked
+
+      - name: Install NSIS (Windows)
+        if: matrix.packager == 'windows'
+        shell: pwsh
+        run: choco install nsis --no-progress -y
+
+      - name: Package Windows artifacts
+        if: matrix.packager == 'windows'
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/package-gpui.ps1 -OutDir dist -SkipBuild -RequireInstaller
+
+      - name: Package macOS artifacts (.dmg + .app.tar.gz)
+        if: matrix.packager == 'macos'
+        shell: bash
+        run: bash scripts/package-gpui-macos.sh dist
+
+      - name: Package Linux artifacts (.AppImage + .tar.gz)
+        if: matrix.packager == 'linux'
+        shell: bash
+        run: bash scripts/package-gpui-linux.sh dist
+
+      - name: Upload CI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/*
+          if-no-files-found: error
+
+  release-signer:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.100.1
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/release-signer
+
+      - name: Format check
+        working-directory: tools/release-signer
+        run: cargo fmt --check
+
+      - name: Clippy
+        working-directory: tools/release-signer
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Test
+        working-directory: tools/release-signer
+        run: cargo test --locked
