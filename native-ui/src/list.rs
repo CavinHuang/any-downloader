@@ -955,49 +955,76 @@ impl MainView {
         } else {
             "当前内存预览列表为空，点击下方按钮创建下载任务"
         };
-        let mut actions = div().flex().items_center().justify_center().gap(px(8.));
+        let mut actions = div().flex().items_center().justify_center().gap(px(10.));
         if has_tasks {
-            actions = actions.child(btn_icon(
-                "empty-reset",
-                LucideIcon::RotateCcw,
-                "重置筛选与搜索",
-                true,
-                cx,
-                |s, window, cx| {
-                    s.filter = 0;
-                    s.query.clear();
-                    s.clear_content_search();
-                    s.input.update(cx, |i, cx| i.set_value("", window, cx));
-                    s.refresh();
-                    s.notice = "已重置筛选条件".into();
-                },
-            ));
+            actions = actions.child(
+                btn_icon(
+                    "empty-reset",
+                    LucideIcon::RotateCcw,
+                    "重置筛选与搜索",
+                    true,
+                    cx,
+                    |s, window, cx| {
+                        s.filter = 0;
+                        s.query.clear();
+                        s.clear_content_search();
+                        s.input.update(cx, |i, cx| i.set_value("", window, cx));
+                        s.refresh();
+                        s.notice = "已重置筛选条件".into();
+                    },
+                )
+                .large()
+                .px_5(),
+            );
         }
-        actions = actions.child(btn_icon(
-            "empty-new",
-            LucideIcon::Plus,
-            "新建下载",
-            !has_tasks,
-            cx,
-            |s, _, _| {
-                s.go(1);
-            },
-        ));
+        actions = actions.child(
+            btn_icon(
+                "empty-new",
+                LucideIcon::Plus,
+                "新建下载",
+                !has_tasks,
+                cx,
+                |s, _, _| {
+                    s.go(1);
+                },
+            )
+            .large()
+            .px_5(),
+        );
 
+        let primary = cx.theme().primary;
         Empty::new()
+            .gap_5()
+            .p_8()
             .header(
                 EmptyHeader::new()
+                    .max_w(px(460.0))
+                    .gap_3()
                     .media(
                         EmptyMedia::new()
                             .with_variant(EmptyMediaVariant::Icon)
-                            .child(Icon::new(if has_tasks {
-                                LucideIcon::Search
-                            } else {
-                                LucideIcon::Inbox
-                            })),
+                            .w(px(72.0))
+                            .h(px(72.0))
+                            .rounded(px(20.0))
+                            .bg(primary.opacity(0.10))
+                            .text_color(primary)
+                            .mb_2()
+                            .child(
+                                Icon::new(if has_tasks {
+                                    LucideIcon::Search
+                                } else {
+                                    LucideIcon::Inbox
+                                })
+                                .size(px(34.0)),
+                            ),
                     )
-                    .title(EmptyTitle::new().child(title))
-                    .description(EmptyDescription::new().child(desc)),
+                    .title(
+                        EmptyTitle::new()
+                            .text_size(px(18.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .description(EmptyDescription::new().text_size(px(13.5)).child(desc)),
             )
             .content(EmptyContent::new().child(actions))
             .into_any_element()
