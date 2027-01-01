@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{OpenOptions, TryLockError};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -64,21 +64,81 @@ pub struct Record {
     pub segments: Vec<SegSnap>,
 }
 
-pub fn root() -> PathBuf {
-    if let Some(raw) = std::env::var_os("ANYTHING_GPUI_ROOT") {
-        let candidate = PathBuf::from(raw);
-        if candidate.is_absolute() {
-            return candidate;
+fn is_isolated_root() -> bool {
+    for key in ["ANYTHING_GPUI_ROOT", "ANYTHING_DL_DATA_DIR"] {
+        if let Some(raw) = std::env::var_os(key)
+            && PathBuf::from(raw).is_absolute()
+        {
+            return true;
         }
     }
-    dirs::data_local_dir()
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("Anything-GPUI-Preview")
+    false
+}
+
+pub fn root() -> PathBuf {
+    for key in ["ANYTHING_GPUI_ROOT", "ANYTHING_DL_DATA_DIR"] {
+        if let Some(raw) = std::env::var_os(key) {
+            let candidate = PathBuf::from(raw);
+            if candidate.is_absolute() {
+                return candidate;
+            }
+        }
+    }
+    dl_engine::data_dir()
 }
 
 pub fn downloads() -> PathBuf {
-    root().join("Downloads")
+    if is_isolated_root() {
+        root().join("Downloads")
+    } else {
+        dirs::download_dir().unwrap_or_else(|| root().join("Downloads"))
+    }
+}
+
+pub(crate) fn db_path(root: &Path) -> PathBuf {
+    root.join("data.db")
+}
+
+fn copy_sqlite_with_sidecars(src: &Path, dst: &Path) {
+    if std::fs::copy(src, dst).is_ok() {
+        for suffix in ["-wal", "-shm"] {
+            let mut src_s = src.as_os_str().to_os_string();
+            src_s.push(suffix);
+            let src_side = PathBuf::from(src_s);
+            if src_side.is_file() {
+                let mut dst_s = dst.as_os_str().to_os_string();
+                dst_s.push(suffix);
+                let _ = std::fs::copy(&src_side, PathBuf::from(dst_s));
+            }
+        }
+    }
+}
+
+pub(crate) fn prepare_db_in(root: &Path, legacy_preview_db: Option<&Path>) -> PathBuf {
+    let target = db_path(root);
+    if target.is_file() {
+        return target;
+    }
+    let same_root_legacy = root.join("tasks.sqlite");
+    if same_root_legacy.is_file() {
+        copy_sqlite_with_sidecars(&same_root_legacy, &target);
+        return target;
+    }
+    if let Some(cand) = legacy_preview_db
+        && cand.is_file()
+    {
+        copy_sqlite_with_sidecars(cand, &target);
+    }
+    target
+}
+
+pub(crate) fn prepare_db(root: &Path) -> PathBuf {
+    let legacy = if is_isolated_root() {
+        None
+    } else {
+        dirs::data_local_dir().map(|d| d.join("Anything-GPUI-Preview").join("tasks.sqlite"))
+    };
+    prepare_db_in(root, legacy.as_deref())
 }
 
 struct SharedState {
@@ -388,7 +448,7 @@ fn run_worker(root: PathBuf, mut cmd_rx: mpsc::Receiver<Action>, shared: Arc<Mut
         }
     };
 
-    let db_path = root.join("tasks.sqlite");
+    let db_path = prepare_db(&root);
     rt.block_on(async move {
         let engine = match Engine::open(&db_path).await {
             Ok(engine) => engine,

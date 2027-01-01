@@ -328,23 +328,15 @@ impl MainView {
 
         if platform::AUTOSTART_SUPPORTED {
             card = card.child(
-                line()
-                    .gap_4()
-                    .child(
-                        Switch::new("desktop-autostart-switch")
-                            .label("开机自启")
-                            .checked(d.autostart)
-                            .on_change(cx.listener(|s, _, _, cx| {
-                                s.toggle_autostart();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        line()
-                            .gap_2()
-                            .child(Tag::secondary().xsmall().child("独立预览自启项"))
-                            .child(Label::new("不影响正式版").text_xs().text_color(muted)),
-                    ),
+                line().gap_4().child(
+                    Switch::new("desktop-autostart-switch")
+                        .label("开机自启")
+                        .checked(d.autostart)
+                        .on_change(cx.listener(|s, _, _, cx| {
+                            s.toggle_autostart();
+                            cx.notify();
+                        })),
+                ),
             );
         }
 
@@ -836,7 +828,7 @@ pub(crate) fn macos_launch_agent_plist(exe: &Path) -> String {
 <plist version=\"1.0\">\n\
 <dict>\n\
   <key>Label</key>\n\
-  <string>com.anythingdownloader.gpui-preview</string>\n\
+  <string>com.anythingdownloader.app</string>\n\
   <key>ProgramArguments</key>\n\
   <array>\n\
     <string>{escaped}</string>\n\
@@ -854,8 +846,8 @@ pub(crate) fn linux_autostart_desktop(exe: &Path) -> String {
     format!(
         "[Desktop Entry]\n\
 Type=Application\n\
-Name=Anything Downloader (GPUI Preview)\n\
-Comment=Isolated GPUI preview client\n\
+Name=Anything Downloader\n\
+Comment=Anything Downloader native client\n\
 Exec={exec}\n\
 Terminal=false\n\
 X-GNOME-Autostart-enabled=true\n"
@@ -1121,7 +1113,7 @@ mod platform {
 
     const ICON_PNG: &[u8] = include_bytes!("../../src-tauri/icons/32x32.png");
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-    const RUN_VAL: &str = "AnythingGPUIpreview";
+    const RUN_VAL: &str = "Anything Downloader";
     pub const TRAY_SUPPORTED: bool = true;
     pub const AUTOSTART_SUPPORTED: bool = true;
 
@@ -1352,7 +1344,7 @@ mod platform {
             #[cfg(target_os = "linux")]
             {
                 let _ = std::process::Command::new("notify-send")
-                    .arg("--app-name=Anything Downloader (GPUI Preview)")
+                    .arg("--app-name=Anything Downloader")
                     .arg(if is_err {
                         "--urgency=critical"
                     } else {
@@ -1426,7 +1418,7 @@ mod platform {
         #[cfg(target_os = "macos")]
         {
             dirs::home_dir()
-                .map(|h| h.join("Library/LaunchAgents/com.anythingdownloader.gpui-preview.plist"))
+                .map(|h| h.join("Library/LaunchAgents/com.anythingdownloader.app.plist"))
         }
         #[cfg(target_os = "linux")]
         {
@@ -1434,7 +1426,7 @@ mod platform {
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute())
                 .or_else(|| dirs::home_dir().map(|h| h.join(".config")))
-                .map(|c| c.join("autostart/anything-downloader-gpui-preview.desktop"))
+                .map(|c| c.join("autostart/anything-downloader.desktop"))
         }
     }
     pub fn read_autostart() -> Result<bool, String> {
@@ -1585,12 +1577,12 @@ mod tests {
     fn cross_platform_autostart_files_escape_and_roundtrip() {
         let weird_exe = PathBuf::from("/Applications/A&B <App> \"v1\" 'x'$100%/bin");
         let plist = super::macos_launch_agent_plist(&weird_exe);
-        assert!(plist.contains("com.anythingdownloader.gpui-preview"));
+        assert!(plist.contains("com.anythingdownloader.app"));
         assert!(plist.contains("A&amp;B &lt;App&gt; &quot;v1&quot; &apos;x&apos;$100%/bin"));
         assert!(!plist.contains("<App>"));
 
         let desktop = super::linux_autostart_desktop(&weird_exe);
-        assert!(desktop.contains("Name=Anything Downloader (GPUI Preview)"));
+        assert!(desktop.contains("Name=Anything Downloader"));
         assert!(desktop.contains("Exec=\"/Applications/A&B <App> \\\"v1\\\" 'x'\\$100%%/bin\""));
 
         let tmp = tempfile::tempdir().unwrap();

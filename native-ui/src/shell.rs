@@ -1141,9 +1141,9 @@ impl Render for MainView {
                             .child("Anything Downloader"),
                     )
                     .child(Tag::secondary().xsmall().child(if self.service.is_some() {
-                        "v0.9 预览"
+                        format!("v{}", env!("CARGO_PKG_VERSION"))
                     } else {
-                        "演示模式"
+                        "演示模式".to_string()
                     })),
             )
             .child(
@@ -1352,7 +1352,7 @@ impl Render for MainView {
                         notice
                     } else if self.service.is_some() {
                         let bps = self.records.iter().map(|r| r.bps).sum();
-                        format!("下载总速 {}/s · 独立预览库", Self::fmt_bytes(bps))
+                        format!("下载总速 {}/s", Self::fmt_bytes(bps))
                     } else {
                         "本地演示 · 不会实际下载".to_string()
                     }),

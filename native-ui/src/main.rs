@@ -197,9 +197,16 @@ fn make_log_path() -> PathBuf {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     nanos.hash(&mut hasher);
-    let dir =
-        std::env::temp_dir().join(format!("anything-downloader-d01-{:016x}", hasher.finish()));
-    let _ = fs::create_dir_all(&dir);
+    let base = service::root().join("logs");
+    let dir = base.join(format!("run-{:016x}", hasher.finish()));
+    let dir = if fs::create_dir_all(&dir).is_ok() {
+        dir
+    } else {
+        let fallback =
+            std::env::temp_dir().join(format!("anything-downloader-logs-{:016x}", hasher.finish()));
+        let _ = fs::create_dir_all(&fallback);
+        fallback
+    };
     dir.join("app.log")
 }
 
@@ -246,7 +253,7 @@ fn handle_cli_maintenance() -> Option<i32> {
         return None;
     }
     if args.iter().any(|a| a == "--version") {
-        println!("anything-native-preview {}", env!("CARGO_PKG_VERSION"));
+        println!("anything-downloader {}", env!("CARGO_PKG_VERSION"));
         return Some(0);
     }
     let find_flag = |name: &str| -> Option<PathBuf> {
@@ -331,7 +338,7 @@ fn handle_cli_maintenance() -> Option<i32> {
         match migrate::rollback_migration(&backup, &root) {
             Ok(()) => {
                 match rt.block_on(async {
-                    let eng = Engine::open(&root.join("tasks.sqlite"))
+                    let eng = Engine::open(&service::db_path(&root))
                         .await
                         .map_err(|e| e.to_string())?;
                     let n = eng.list_tasks(None).await.map_err(|e| e.to_string())?.len();
@@ -430,7 +437,7 @@ fn main() {
                         *slot = Some(window.window_handle().window_id());
                     }
                     append_log(&log_in_win, "window_opened");
-                    window.set_window_title("Anything Downloader · 预览");
+                    window.set_window_title("Anything Downloader");
                     sync_titlebar_theme(window, win_cfg.dark);
                     cx.new(|cx| MainView::new(win_cfg.clone(), window, cx))
                 });

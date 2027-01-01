@@ -1,145 +1,229 @@
-# 发布流水线：版本号变更合入 main（或推送 tag v*）→ 三平台并行构建
-# （Windows NSIS / macOS app+dmg / Linux AppImage）→ 上传安装包与 updater
-# 签名产物 → latest.json 多平台清单 → 客户端自动更新。详见 docs/RELEASE.md。
+# GPUI 正式发布流水线：版本号变更合入 main（或推送 tag v*）→ 三平台并行构建与打包
+# （Windows NSIS / macOS dmg+app.tar.gz / Linux AppImage+tar.gz，均含 yt-dlp/deno）
+# → minisign 签名并自检 → latest.json 多平台清单 → 原子发布 GitHub Release。
+# 详见 docs/RELEASE.md。
 
 name: Release
 
 on:
   push:
-    # 版本号变更合入 main 即精确发布一个版本；tag 推送仍然可用
     branches: [main]
     tags: ["v*"]
     paths:
-      - "src-tauri/tauri.conf.json"
+      - "native-ui/Cargo.toml"
       - ".github/workflows/release.yml"
   workflow_dispatch:
+    inputs:
+      prerelease:
+        description: "Mark GitHub Release as prerelease"
+        type: boolean
+        default: false
+      notes:
+        description: "Release notes / changelog summary"
+        type: string
+        default: ""
 
 jobs:
-  create-release:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
+  prepare:
+    runs-on: ubuntu-22.04
     outputs:
-      releaseId: ${{ steps.create.outputs.id }}
-      version: ${{ steps.ver.outputs.version }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      notes: ${{ steps.meta.outputs.notes }}
     steps:
       - uses: actions/checkout@v4
-      - name: Read app version
-        id: ver
-        run: echo "version=$(jq -r .version src-tauri/tauri.conf.json)" >> "$GITHUB_OUTPUT"
-      # 纯创建 Release（不构建；构建在各平台 job，凭 releaseId 上传资产）
-      - name: Create release
-        id: create
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ steps.ver.outputs.version }}
-          name: "Anything Downloader v${{ steps.ver.outputs.version }}"
-          body: "Windows 安装包（x64-setup.exe）；macOS 应用未签名，首启需右键 → 打开；Linux 提供 AppImage；浏览器扩展包 anything-downloader-extension.zip（安装教程见 docs/EXTENSION-INSTALL.md）。已安装用户通过应用内自动更新收到此版本。"
-          draft: false
-          prerelease: false
 
-  # 浏览器扩展安装包（纯静态 zip，无需构建）。资产名固定，landing 页经
-  # releases/latest/download 直链引用。
-  extension-package:
-    needs: create-release
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - name: Pack browser extension
-        run: |
-          mkdir anything-downloader-extension
-          rsync -a --exclude 'fixtures' extension/ anything-downloader-extension/
-          zip -qr anything-downloader-extension.zip anything-downloader-extension
-      - name: Upload extension package
+      - name: Parse version and validate tag
+        id: meta
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "v${{ needs.create-release.outputs.version }}" anything-downloader-extension.zip --clobber
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_NOTES: ${{ inputs.notes }}
+        run: |
+          VER="$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' native-ui/Cargo.toml | head -n1)"
+          if [[ -z "$VER" ]]; then
+            echo "Could not parse version from native-ui/Cargo.toml" >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            EXPECTED="v${VER}"
+            if [[ "$GITHUB_REF_NAME" != "$EXPECTED" ]]; then
+              echo "Tag mismatch: ref=$GITHUB_REF_NAME expected=$EXPECTED (native-ui/Cargo.toml)" >&2
+              exit 1
+            fi
+          fi
+          PRE="false"
+          if [[ "$VER" == *-* || "$INPUT_PRERELEASE" == "true" ]]; then
+            PRE="true"
+          fi
+          {
+            echo "version=$VER"
+            echo "prerelease=$PRE"
+            echo "notes<<EOF_NOTES"
+            printf '%s\n' "$INPUT_NOTES"
+            echo "EOF_NOTES"
+          } >> "$GITHUB_OUTPUT"
 
   build:
-    needs: create-release
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-latest
-            name: windows-x64
-            bundles: ""
-            sidecars: pwsh
+            name: windows
+            packager: windows
           - os: macos-latest
-            name: macos-arm64
-            bundles: "--bundles app,dmg"
-            sidecars: sh
+            name: macos
+            packager: macos
           - os: ubuntu-22.04
-            name: linux-x64
-            bundles: "--bundles appimage"
-            sidecars: sh
+            name: linux
+            packager: linux
             linux: true
     runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux GPUI build dependencies
+        if: matrix.linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan-dev libfontconfig1-dev libfreetype6-dev libssl-dev pkg-config rsync zip curl
+
+      - name: Install Rust 1.100.1
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native-ui
+
+      - name: Format check
+        working-directory: native-ui
+        run: |
+          cargo fmt --check
+          rustfmt --edition 2024 --check src/shell.rs
+
+      - name: Clippy
+        working-directory: native-ui
+        run: cargo clippy --release --locked --all-targets -- -D warnings
+
+      - name: Test
+        working-directory: native-ui
+        run: cargo test --release --locked
+
+      - name: Build release
+        working-directory: native-ui
+        run: cargo build --release --locked
+
+      - name: Fetch bundled yt-dlp / deno (Windows)
+        if: matrix.packager == 'windows'
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/fetch-ytdlp.ps1
+
+      - name: Fetch bundled yt-dlp / deno (Unix)
+        if: matrix.packager != 'windows'
+        shell: bash
+        run: bash scripts/fetch-sidecars.sh
+
+      - name: Install NSIS (Windows)
+        if: matrix.packager == 'windows'
+        shell: pwsh
+        run: choco install nsis --no-progress -y
+
+      - name: Package Windows release artifacts
+        if: matrix.packager == 'windows'
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/package-gpui.ps1 -OutDir dist -SkipBuild -RequireInstaller -IncludeSidecars
+
+      - name: Package macOS release artifacts
+        if: matrix.packager == 'macos'
+        shell: bash
+        run: bash scripts/package-gpui-macos.sh dist --include-sidecars
+
+      - name: Package Linux release artifacts
+        if: matrix.packager == 'linux'
+        shell: bash
+        run: bash scripts/package-gpui-linux.sh dist --include-sidecars
+
+      - name: Upload platform artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-22.04
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Linux dependencies (WebKitGTK 等)
-        if: matrix.linux
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: Install Rust 1.100.1
+        uses: dtolnay/rust-toolchain@1.100.1
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-
-      - uses: actions/setup-node@v4
+      - uses: Swatinem/rust-cache@v2
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: ui/package-lock.json
+          workspaces: tools/release-signer
 
-      # beforeBuildCommand 只跑 vite build，依赖需先行安装
-      - name: Install UI dependencies
-        run: npm ci --prefix ui
+      - name: Download platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-incoming
 
-      # sidecar 准备（src-tauri/binaries/ 不入库）：
-      # dl-cli/dl-server 由本仓库源码构建；yt-dlp/deno 由脚本抓取（<1MB 视为缺失强制重下）
-      - name: Build sidecar binaries (dl-cli / dl-server)
-        run: cargo build --release -p dl-cli -p dl-server
-
-      - name: Copy sidecars into bundle layout (Windows)
-        if: matrix.sidecars == 'pwsh'
+      - name: Stage release assets and pack browser extension
         run: |
-          New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
-          Copy-Item target/release/dl-cli.exe src-tauri/binaries/dl-cli-x86_64-pc-windows-msvc.exe -Force
-          Copy-Item target/release/dl-server.exe src-tauri/binaries/dl-server-x86_64-pc-windows-msvc.exe -Force
+          mkdir -p release-assets _ext
+          for d in release-incoming/release-windows release-incoming/release-macos release-incoming/release-linux; do
+            for f in "$d"/*; do
+              base="$(basename "$f")"
+              case "$base" in
+                SHA256SUMS.txt|gpui-release-manifest.json|anything-downloader-extension.zip) continue ;;
+                *) cp "$f" "release-assets/$base" ;;
+              esac
+            done
+          done
+          rsync -a --exclude 'fixtures' extension/ _ext/
+          (cd _ext && zip -qr ../release-assets/anything-downloader-extension.zip .)
+          rm -rf _ext
 
-      - name: Copy sidecars into bundle layout (macOS/Linux)
-        if: matrix.sidecars == 'sh'
-        run: |
-          TRIPLE=$(rustc -vV | sed -n 's/^host: //p')
-          mkdir -p src-tauri/binaries
-          cp target/release/dl-cli src-tauri/binaries/dl-cli-$TRIPLE
-          cp target/release/dl-server src-tauri/binaries/dl-server-$TRIPLE
-
-      - name: Fetch bundled yt-dlp / deno (Windows)
-        if: matrix.sidecars == 'pwsh'
-        run: ./scripts/fetch-ytdlp.ps1
-
-      - name: Fetch bundled yt-dlp / deno (macOS/Linux)
-        if: matrix.sidecars == 'sh'
-        run: bash scripts/fetch-sidecars.sh
-
-      - name: Build & upload release assets
-        uses: tauri-apps/tauri-action@v0
+      - name: Sign updater artifacts and generate latest.json
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # 更新包签名私钥（Repo Secrets；公钥已内嵌 tauri.conf.json）
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VER: ${{ needs.prepare.outputs.version }}
+          NOTES: ${{ needs.prepare.outputs.notes }}
+        run: |
+          cargo run --release --locked --manifest-path tools/release-signer/Cargo.toml -- \
+            --version "$VER" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pubkey-from src-tauri/tauri.conf.json \
+            --notes "$NOTES" \
+            --out-dir release-assets \
+            --artifact "windows-x86_64,windows-x86_64-nsis=release-assets/Anything.Downloader_${VER}_x64-setup.exe" \
+            --artifact "darwin-aarch64,darwin-aarch64-app=release-assets/Anything.Downloader_aarch64.app.tar.gz" \
+            --artifact "linux-x86_64,linux-x86_64-appimage=release-assets/Anything.Downloader_${VER}_amd64.AppImage"
+
+      - name: Generate combined SHA256SUMS.txt
+        run: |
+          (cd release-assets && sha256sum * | sort -k2 > SHA256SUMS.txt)
+          ls -lh release-assets
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          releaseId: ${{ needs.create-release.outputs.releaseId }}
-          args: ${{ matrix.bundles }}
-          includeUpdaterJson: true
+          tag_name: v${{ needs.prepare.outputs.version }}
+          name: "Anything Downloader v${{ needs.prepare.outputs.version }}"
+          body: |
+            ${{ needs.prepare.outputs.notes }}
+
+            - **Windows (x64)**：`Anything.Downloader_${{ needs.prepare.outputs.version }}_x64-setup.exe`（安装包，支持从 v0.8.x 自动平滑升级） / `Anything.Downloader_${{ needs.prepare.outputs.version }}_windows-x64.zip`（便携包）
+            - **macOS (Apple Silicon)**：`Anything.Downloader_${{ needs.prepare.outputs.version }}_aarch64.dmg`（未公证，首启需右键 → 打开）
+            - **Linux (x64)**：`Anything.Downloader_${{ needs.prepare.outputs.version }}_amd64.AppImage` / `Anything.Downloader_${{ needs.prepare.outputs.version }}_linux-x64.tar.gz`
+            - **浏览器扩展**：`anything-downloader-extension.zip`（安装教程见 `docs/EXTENSION-INSTALL.md`）
+            - **校验与自动更新**：`latest.json`（minisign 签名）、`SHA256SUMS.txt`
+          draft: false
+          prerelease: ${{ needs.prepare.outputs.prerelease }}
+          files: release-assets/*

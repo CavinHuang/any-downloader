@@ -16,13 +16,13 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "CompanyName", "Anything Downloader"
-            VALUE "FileDescription", "Anything Downloader Native Preview"
-            VALUE "FileVersion", "0.9.0-preview.1"
-            VALUE "InternalName", "anything-native-preview"
+            VALUE "FileDescription", "Anything Downloader"
+            VALUE "FileVersion", "0.9.0"
+            VALUE "InternalName", "anything-downloader"
             VALUE "LegalCopyright", "Copyright (c) Anything Downloader Contributors"
-            VALUE "OriginalFilename", "anything-native-preview.exe"
-            VALUE "ProductName", "Anything Downloader (GPUI Preview)"
-            VALUE "ProductVersion", "0.9.0-preview.1"
+            VALUE "OriginalFilename", "anything-downloader.exe"
+            VALUE "ProductName", "Anything Downloader"
+            VALUE "ProductVersion", "0.9.0"
         END
     END
     BLOCK "VarFileInfo"

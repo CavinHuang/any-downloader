@@ -405,3 +405,20 @@ Antigravity 两条开发线并行交付，Codex 复审后集成。Windows 标题
   - `windows-latest`（job `164306231984`，`5m29s`）：**60 passed, 0 failed, 0 ignored**（3.39s）；已自动安装 NSIS 并产出上传 `anything-gpui-windows-x64`（`28,537,781` bytes，内含 `Anything-GPUI-v0.9.0-preview.1-windows-x64-setup.exe` `11,236,267` bytes SHA256 `567E781CB36793FF2FC7119DEBC489B475BAC4071433F9AE267ED1AB94A52706` 及 `Anything-GPUI-v0.9.0-preview.1-windows-x64.zip` `17,181,910` bytes SHA256 `D36EC5BF1338BCC5BC2460DCF1693383CD5AD8F36856DE6B4D17E2BF12363EB3`）。
   - `macos-latest`（arm64，job `164306231675`，`2m38s`）：**60 passed, 0 failed, 0 ignored**（2.51s）；产物 `anything-gpui-macos-arm64`（`15,978,584` bytes）。
   - `ubuntu-22.04`（x64，job `164306232273`，`2m27s`）：**60 passed, 0 failed, 0 ignored**（3.07s）；产物 `anything-gpui-linux-x64`（`26,110,809` bytes）。
+
+## 2027-01-01 · v0.9.0 正式发布切换准备（identity / 打包 / 签名 / CI）
+
+在 `feature/gpui-0.9` 上完成 `v0.9.0` 正式版切换准备（**尚未合入 `main`、未打标签、未发布线上 Release**，`crates/dl-*` 与 `src-tauri/*` 均未改动）：
+
+- **正式身份与 `v0.8.3` 数据兼容**：`native-ui/Cargo.toml` 改为 `anything-downloader` `0.9.0`，同步更新 `app.rc`、窗口标题/版本角标/状态栏、自启标识（`Anything Downloader` / `com.anythingdownloader.app` / `anything-downloader.desktop`）及 macOS/Linux 包内扩展查找路径；数据目录切换为 `dl_engine::data_dir()`、`data.db`（与 `v0.8.3` 完全一致），并新增 `service::prepare_db_in` 在无 `data.db` 时自动无损复制旧预览库 `tasks.sqlite`；关于页补齐验签后“立即安装更新”按钮。
+- **三平台正式打包与签名链路**：
+  - `scripts/gpui-installer.nsi` 与 `scripts/package-gpui.ps1`：产出 `Anything.Downloader_0.9.0_x64-setup.exe`（支持 `/P` 与 `/S` 静默升级及 `-IncludeSidecars`）与便携包 `Anything.Downloader_0.9.0_windows-x64.zip`。
+  - 新增 `scripts/package-gpui-macos.sh`（`.dmg` + `.app.tar.gz`）与 `scripts/package-gpui-linux.sh`（`.AppImage` + `.tar.gz`）。
+  - 新增独立工具 `tools/release-signer`（读取 `TAURI_SIGNING_PRIVATE_KEY` 与 `src-tauri/tauri.conf.json` 公钥，签发带 `version:` 受保护注释的 `.sig` 与 `latest.json` 并自检）。
+  - 更新 `.github/workflows/gpui-ci.yml`（全三平台打包 + `release-signer` 任务）与 `.github/workflows/release.yml`（GPUI 三平台正式发布流水线），并同步更新 `docs/RELEASE.md` 与 `native-ui/README.md`。
+- **本地验证**：
+  - `native-ui`：`fmt`、`rustfmt src/shell.rs`、`clippy --release --locked --all-targets -- -D warnings` 零警告通过；`test --release --locked` **63 passed, 0 failed, 0 ignored**；`anything-downloader.exe --version` 输出 `anything-downloader 0.9.0`。
+  - `tools/release-signer`：`fmt --check`、`clippy --locked --all-targets -- -D warnings`、`test --locked` **2 passed, 0 failed**。
+  - 工作区回归：`cargo test --workspace --locked` 通过；`test_brand_icons.py`、`test_extension_transport.cjs`、`npm --prefix ui run test:store`（11/11）全部通过。
+  - Windows 打包：`.smoke/dist/Anything.Downloader_0.9.0_x64-setup.exe`（`11,233,635` bytes，SHA256 `5FCC0542751501309BE461FC73BC5EC9E20D2DA94900263B58512282B9517D96`）、`Anything.Downloader_0.9.0_windows-x64.zip`（`17,204,908` bytes，SHA256 `B2AADC478B1FAFA343178557BA61E2B7B5A1F0D7D0F409C69CBB7EFED7023018`）。
+  - 隔离 GUI 冒烟确认标题/状态栏/关于页均为 `v0.9.0`，高级页已移除预览自启标签，全文搜索直接使用 `data.db` 命中 `正文命中`，4 份日志均正常 `shutdown ok`。

@@ -156,7 +156,7 @@ pub(crate) async fn migrate_sqlite_with_backup(
         return Err("源数据库文件不存在".into());
     }
     std::fs::create_dir_all(preview_root).map_err(|e| format!("创建目标目录失败：{e}"))?;
-    let target_db = preview_root.join("tasks.sqlite");
+    let target_db = crate::service::db_path(preview_root);
     let src_canon = std::fs::canonicalize(source_db).map_err(|e| format!("解析源路径失败：{e}"))?;
     if target_db.exists() {
         let tgt_canon =
@@ -232,7 +232,7 @@ pub(crate) fn rollback_migration(backup_db: &Path, preview_root: &Path) -> Resul
     if !backup_db.is_file() {
         return Err("备份文件不存在，无法回退".into());
     }
-    let target_db = preview_root.join("tasks.sqlite");
+    let target_db = crate::service::db_path(preview_root);
     remove_sqlite_sidecars(&target_db);
     std::fs::copy(backup_db, &target_db).map_err(|e| format!("恢复备份失败：{e}"))?;
     Ok(())

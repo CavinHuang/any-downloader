@@ -543,7 +543,7 @@ impl MainView {
                     }
                     updater::UpdateCheck::PreviewAhead { stable } => {
                         s.prefs.latest = format!(
-                            "当前预览 v{} 高于最新正式版 v{stable}",
+                            "当前版本 v{} 高于最新正式版 v{stable}",
                             env!("CARGO_PKG_VERSION")
                         );
                     }
@@ -1153,38 +1153,66 @@ impl MainView {
                     .child(Progress::new("about-upd-prog").small().value(pct)),
             );
         } else if let Some(staged) = self.prefs.update_staged.clone() {
+            let install_target = staged.clone();
             card = card.child(
-                line().child(
-                    btn(
-                        "prefs-reveal-update",
-                        "定位已验签安装包",
-                        true,
-                        cx,
-                        move |s, _w, _cx| {
-                            let target = staged.clone();
-                            s.job(move |_engine, ui| async move {
-                                let ok = tokio::task::spawn_blocking(move || {
-                                    let dir = target
-                                        .parent()
-                                        .and_then(|p| p.to_str())
-                                        .unwrap_or_default();
-                                    let name = target.file_name().and_then(|n| n.to_str());
-                                    desktop::reveal_path_blocking(dir, name)
-                                })
-                                .await
-                                .unwrap_or(false);
-                                ui.post(move |s, _w, _cx| {
-                                    s.notice = if ok {
-                                        "已定位验签通过的安装包".into()
-                                    } else {
-                                        "无法定位安装包文件".into()
-                                    };
+                line()
+                    .child(
+                        btn(
+                            "prefs-install-update",
+                            "立即安装更新",
+                            true,
+                            cx,
+                            move |s, _w, _cx| {
+                                let target = install_target.clone();
+                                s.job(move |_engine, ui| async move {
+                                    let ok = tokio::task::spawn_blocking(move || {
+                                        target.is_file() && open::that(&target).is_ok()
+                                    })
+                                    .await
+                                    .unwrap_or(false);
+                                    ui.post(move |s, _w, _cx| {
+                                        s.notice = if ok {
+                                            "已启动已验签安装程序，请按向导完成更新".into()
+                                        } else {
+                                            "无法启动安装程序，请尝试手动定位安装".into()
+                                        };
+                                    });
                                 });
-                            });
-                        },
+                            },
+                        )
+                        .icon(LucideIcon::Download),
                     )
-                    .icon(LucideIcon::FolderOpen),
-                ),
+                    .child(
+                        btn(
+                            "prefs-reveal-update",
+                            "定位已验签安装包",
+                            false,
+                            cx,
+                            move |s, _w, _cx| {
+                                let target = staged.clone();
+                                s.job(move |_engine, ui| async move {
+                                    let ok = tokio::task::spawn_blocking(move || {
+                                        let dir = target
+                                            .parent()
+                                            .and_then(|p| p.to_str())
+                                            .unwrap_or_default();
+                                        let name = target.file_name().and_then(|n| n.to_str());
+                                        desktop::reveal_path_blocking(dir, name)
+                                    })
+                                    .await
+                                    .unwrap_or(false);
+                                    ui.post(move |s, _w, _cx| {
+                                        s.notice = if ok {
+                                            "已定位验签通过的安装包".into()
+                                        } else {
+                                            "无法定位安装包文件".into()
+                                        };
+                                    });
+                                });
+                            },
+                        )
+                        .icon(LucideIcon::FolderOpen),
+                    ),
             );
         } else if let Some(entry) = &self.prefs.update_entry {
             card = card.child(
@@ -1205,7 +1233,7 @@ impl MainView {
         }
         card.child(
             Label::new(
-                "仅手动查询官方签名清单；发现新版本后可按需下载并通过内置 minisign 公钥验签，不会静默覆盖安装。",
+                "仅手动查询官方签名清单；发现新版本后下载并通过内置 minisign 公钥验签，经你确认后启动安装程序。",
             )
             .text_xs()
             .text_color(muted),

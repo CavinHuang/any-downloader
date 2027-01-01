@@ -2,7 +2,8 @@ param(
     [string]$OutDir = ".smoke/dist",
     [switch]$SkipBuild,
     [switch]$SkipInstaller,
-    [switch]$RequireInstaller
+    [switch]$RequireInstaller,
+    [switch]$IncludeSidecars
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,6 +25,8 @@ if ($Version -match '^(\d+)\.(\d+)\.(\d+)') {
     $ViVersion = "0.9.0.0"
 }
 
+$ExeName = "anything-downloader.exe"
+
 if (-not $SkipBuild) {
     Push-Location $NativeDir
     try {
@@ -38,12 +41,12 @@ if (-not $SkipBuild) {
 
 $Candidates = @()
 if ($env:CARGO_TARGET_DIR) {
-    $Candidates += Join-Path $env:CARGO_TARGET_DIR "release\anything-native-preview.exe"
+    $Candidates += Join-Path $env:CARGO_TARGET_DIR "release\$ExeName"
 }
-$Candidates += Join-Path $NativeDir "target\release\anything-native-preview.exe"
+$Candidates += Join-Path $NativeDir "target\release\$ExeName"
 $ExePath = $Candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $ExePath) {
-    throw "Could not find built anything-native-preview.exe (checked: $($Candidates -join ', '))"
+    throw "Could not find built $ExeName (checked: $($Candidates -join ', '))"
 }
 
 $VerInfo = (Get-Item $ExePath).VersionInfo
@@ -64,10 +67,10 @@ Get-ChildItem -Path $ExtStageDir -Recurse -Directory -Filter "fixtures" | Remove
 $ExtZip = Join-Path $ResolvedOut "anything-downloader-extension.zip"
 Compress-Archive -Path "$ExtStageDir\*" -DestinationPath $ExtZip -Force
 
-# Assemble portable GPUI preview package
+# Assemble portable GPUI package
 $BundleStage = Join-Path $StageDir "bundle"
 New-Item -ItemType Directory -Force -Path $BundleStage | Out-Null
-Copy-Item -Path $ExePath -Destination (Join-Path $BundleStage "anything-native-preview.exe") -Force
+Copy-Item -Path $ExePath -Destination (Join-Path $BundleStage $ExeName) -Force
 Copy-Item -Path (Join-Path $NativeDir "README.md") -Destination (Join-Path $BundleStage "README.md") -Force
 Copy-Item -Path $ExtZip -Destination (Join-Path $BundleStage "anything-downloader-extension.zip") -Force
 $License = Get-ChildItem -Path $RepoRoot -File -Filter "LICENSE*" | Select-Object -First 1
@@ -75,11 +78,27 @@ if ($License) {
     Copy-Item -Path $License.FullName -Destination (Join-Path $BundleStage $License.Name) -Force
 }
 
-$PkgName = "Anything-GPUI-v$Version-windows-x64.zip"
+$SidecarsBundled = $false
+if ($IncludeSidecars) {
+    $BinDir = Join-Path $RepoRoot "src-tauri\binaries"
+    $Triple = "x86_64-pc-windows-msvc"
+    $YtSrc = Join-Path $BinDir "yt-dlp-$Triple.exe"
+    $DenoSrc = Join-Path $BinDir "deno-$Triple.exe"
+    foreach ($sidecar in @($YtSrc, $DenoSrc)) {
+        if (-not (Test-Path $sidecar) -or (Get-Item $sidecar).Length -lt 1MB) {
+            throw "Required sidecar missing or smaller than 1MB: $sidecar"
+        }
+    }
+    Copy-Item -Path $YtSrc -Destination (Join-Path $BundleStage "yt-dlp.exe") -Force
+    Copy-Item -Path $DenoSrc -Destination (Join-Path $BundleStage "deno.exe") -Force
+    $SidecarsBundled = $true
+}
+
+$PkgName = "Anything.Downloader_${Version}_windows-x64.zip"
 $PkgPath = Join-Path $ResolvedOut $PkgName
 Compress-Archive -Path "$BundleStage\*" -DestinationPath $PkgPath -Force
 
-# Optional isolated per-user NSIS preview installer (never executed here)
+# Per-user NSIS installer (never executed here)
 $InstallerName = $null
 $InstallerBytes = $null
 $InstallerHash = $null
@@ -104,7 +123,7 @@ if (-not $SkipInstaller) {
     } else {
         $NsiScript = Join-Path $RepoRoot "scripts\gpui-installer.nsi"
         $IconFile = Join-Path $RepoRoot "src-tauri\icons\icon.ico"
-        $CandidateName = "Anything-GPUI-v$Version-windows-x64-setup.exe"
+        $CandidateName = "Anything.Downloader_${Version}_x64-setup.exe"
         $InstallerPath = Join-Path $ResolvedOut $CandidateName
         $NsisArgs = @(
             "/V3",
@@ -115,6 +134,9 @@ if (-not $SkipInstaller) {
             "-DICON_FILE=$IconFile",
             "-DOUT_FILE=$InstallerPath"
         )
+        if ($SidecarsBundled) {
+            $NsisArgs += "-DHAS_SIDECARS=1"
+        }
         if ($License) {
             $NsisArgs += "-DHAS_LICENSE=1"
             $NsisArgs += "-DLICENSE_FILE=$($License.Name)"
@@ -141,15 +163,16 @@ if (-not $SkipInstaller) {
     }
 }
 
-# Compute checksums and isolated preview manifest
+# Compute checksums and release manifest
 $ExeHash = (Get-FileHash -Algorithm SHA256 $ExePath).Hash
 $PkgHash = (Get-FileHash -Algorithm SHA256 $PkgPath).Hash
 $ExtHash = (Get-FileHash -Algorithm SHA256 $ExtZip).Hash
 $PkgBytes = (Get-Item $PkgPath).Length
 $ExeBytes = (Get-Item $ExePath).Length
+$Channel = if ($Version.Contains("-")) { "preview" } else { "stable" }
 
 $Checksums = @(
-    "$ExeHash  anything-native-preview.exe"
+    "$ExeHash  $ExeName"
     "$ExtHash  anything-downloader-extension.zip"
     "$PkgHash  $PkgName"
 )
@@ -160,13 +183,15 @@ $Checksums | Set-Content -Encoding utf8 (Join-Path $ResolvedOut "SHA256SUMS.txt"
 
 $Manifest = [ordered]@{
     version = $Version
-    channel = "gpui-preview"
+    channel = $Channel
     target = "windows-x86_64"
     product_name = $VerInfo.ProductName
     file_version = $VerInfo.FileVersion
+    sidecars_bundled = $SidecarsBundled
     artifact = $PkgName
     size_bytes = $PkgBytes
     sha256 = $PkgHash
+    executable = $ExeName
     executable_size_bytes = $ExeBytes
     executable_sha256 = $ExeHash
     extension_zip = "anything-downloader-extension.zip"
@@ -176,7 +201,7 @@ $Manifest = [ordered]@{
     installer_sha256 = $InstallerHash
     requires_minisign_before_release = $true
 }
-$Manifest | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 (Join-Path $ResolvedOut "gpui-preview-manifest.json")
+$Manifest | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 (Join-Path $ResolvedOut "gpui-release-manifest.json")
 
 Remove-Item -Recurse -Force $StageDir
 Write-Host "Packaged $PkgPath ($PkgBytes bytes, SHA256 $PkgHash)"

@@ -659,7 +659,7 @@ fn crash_recovery_from_stale_downloading_row() {
     });
 
     // Open an engine directly and shut down abruptly while task is Downloading
-    let db_path = root.path().join("tasks.sqlite");
+    let db_path = crate::service::db_path(root.path());
     let task_id = {
         let rt_engine = tokio::runtime::Runtime::new().unwrap();
         let id = rt_engine.block_on(async {
@@ -846,8 +846,8 @@ fn export_import_json_and_v08_db_migration_with_rollback() {
         );
         drop(fresh_engine);
 
-        // Seed preview DB with 1 task, migrate v0.8 DB with backup, verify source untouched, rollback
-        let preview_db = preview_root.join("tasks.sqlite");
+        // Seed current DB (data.db) with 1 task, migrate v0.8 DB with backup, verify source untouched, rollback
+        let preview_db = crate::service::db_path(&preview_root);
         let prev_engine = Engine::open(&preview_db).await.unwrap();
         let mut old_req = dl_model::CreateTask::of("https://example.test/old-preview.bin");
         old_req.filename = Some("old-preview.bin".into());
@@ -891,6 +891,40 @@ fn export_import_json_and_v08_db_migration_with_rollback() {
         let src_check = Engine::open(&src_db).await.unwrap();
         assert_eq!(src_check.list_tasks(None).await.unwrap().len(), 2);
     });
+}
+
+#[test]
+fn service_prepare_db_auto_migrates_legacy_tasks_sqlite() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("app-data");
+    let legacy_dir = temp.path().join("legacy-preview");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&legacy_dir).unwrap();
+
+    // Case 1: legacy preview DB outside root is copied to data.db when absent; source stays intact
+    let legacy_db = legacy_dir.join("tasks.sqlite");
+    std::fs::write(&legacy_db, b"legacy-preview-bytes").unwrap();
+    let out1 = crate::service::prepare_db_in(&root, Some(&legacy_db));
+    assert_eq!(out1, root.join("data.db"));
+    assert_eq!(std::fs::read(&out1).unwrap(), b"legacy-preview-bytes");
+    assert!(legacy_db.is_file());
+
+    // Case 2: existing data.db (e.g. v0.8.3) is never overwritten
+    std::fs::write(&out1, b"v083-existing-bytes").unwrap();
+    let same_root_legacy = root.join("tasks.sqlite");
+    std::fs::write(&same_root_legacy, b"newer-legacy-bytes").unwrap();
+    let out2 = crate::service::prepare_db_in(&root, Some(&legacy_db));
+    assert_eq!(out2, out1);
+    assert_eq!(std::fs::read(&out2).unwrap(), b"v083-existing-bytes");
+
+    // Case 3: same-root tasks.sqlite wins over external legacy preview DB when data.db is absent
+    let root3 = temp.path().join("same-root-mig");
+    std::fs::create_dir_all(&root3).unwrap();
+    let local_legacy = root3.join("tasks.sqlite");
+    std::fs::write(&local_legacy, b"same-root-bytes").unwrap();
+    let out3 = crate::service::prepare_db_in(&root3, Some(&legacy_db));
+    assert_eq!(std::fs::read(&out3).unwrap(), b"same-root-bytes");
+    assert!(local_legacy.is_file());
 }
 
 #[test]

@@ -270,7 +270,7 @@ impl MainView {
             .map_or_else(|| "未生成（启动后创建随机 UUID）".to_string(), mask_token);
         let raw_dir = self.dir.read(cx).value().to_string();
         let dir_label = if raw_dir.trim().is_empty() {
-            "独立预览下载目录"
+            "默认下载目录"
         } else {
             raw_dir.trim()
         };
@@ -1098,6 +1098,14 @@ pub(crate) fn find_extension_bundle_in(
         if local.is_dir() {
             return Some((local, false));
         }
+        if let Some(parent) = dir.parent() {
+            for rel in ["Resources", "share/anything-downloader"] {
+                let bundled_zip = parent.join(rel).join("anything-downloader-extension.zip");
+                if bundled_zip.is_file() {
+                    return Some((bundled_zip, true));
+                }
+            }
+        }
     }
     for root in [exe_dir, cwd].into_iter().flatten() {
         let mut cur = Some(root);
@@ -1129,6 +1137,14 @@ pub(crate) fn find_extension_doc_in(exe_dir: Option<&Path>, cwd: Option<&Path>) 
         let readme = dir.join("README.md");
         if readme.is_file() {
             return Some(readme);
+        }
+        if let Some(parent) = dir.parent() {
+            for rel in ["Resources", "share/anything-downloader"] {
+                let bundled = parent.join(rel).join("README.md");
+                if bundled.is_file() {
+                    return Some(bundled);
+                }
+            }
         }
     }
     None
@@ -1189,5 +1205,36 @@ mod tests {
             find_extension_doc_in(Some(iso.path()), Some(iso.path())),
             Some(readme)
         );
+
+        // macOS .app Contents/Resources & Linux AppDir usr/share/anything-downloader layouts
+        let mac = tempfile::tempdir().unwrap();
+        let mac_bin = mac.path().join("Contents/MacOS");
+        let mac_res = mac.path().join("Contents/Resources");
+        fs::create_dir_all(&mac_bin).unwrap();
+        fs::create_dir_all(&mac_res).unwrap();
+        let mac_zip = mac_res.join("anything-downloader-extension.zip");
+        let mac_doc = mac_res.join("README.md");
+        fs::write(&mac_zip, b"PK").unwrap();
+        fs::write(&mac_doc, "mac").unwrap();
+        assert_eq!(
+            find_extension_bundle_in(Some(&mac_bin), None),
+            Some((mac_zip, true))
+        );
+        assert_eq!(find_extension_doc_in(Some(&mac_bin), None), Some(mac_doc));
+
+        let linux = tempfile::tempdir().unwrap();
+        let lx_bin = linux.path().join("usr/bin");
+        let lx_share = linux.path().join("usr/share/anything-downloader");
+        fs::create_dir_all(&lx_bin).unwrap();
+        fs::create_dir_all(&lx_share).unwrap();
+        let lx_zip = lx_share.join("anything-downloader-extension.zip");
+        let lx_doc = lx_share.join("README.md");
+        fs::write(&lx_zip, b"PK").unwrap();
+        fs::write(&lx_doc, "linux").unwrap();
+        assert_eq!(
+            find_extension_bundle_in(Some(&lx_bin), None),
+            Some((lx_zip, true))
+        );
+        assert_eq!(find_extension_doc_in(Some(&lx_bin), None), Some(lx_doc));
     }
 }

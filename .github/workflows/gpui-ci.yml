@@ -1,16 +1,20 @@
-name: GPUI Preview CI
+name: GPUI CI
 
 on:
   workflow_dispatch:
   push:
     branches:
+      - main
       - "feature/gpui-*"
     paths:
       - "native-ui/**"
       - "crates/**"
       - "extension/**"
       - "scripts/package-gpui.ps1"
+      - "scripts/package-gpui-macos.sh"
+      - "scripts/package-gpui-linux.sh"
       - "scripts/gpui-installer.nsi"
+      - "tools/release-signer/**"
       - ".github/workflows/gpui-ci.yml"
   pull_request:
     paths:
@@ -18,7 +22,10 @@ on:
       - "crates/**"
       - "extension/**"
       - "scripts/package-gpui.ps1"
+      - "scripts/package-gpui-macos.sh"
+      - "scripts/package-gpui-linux.sh"
       - "scripts/gpui-installer.nsi"
+      - "tools/release-signer/**"
       - ".github/workflows/gpui-ci.yml"
 
 jobs:
@@ -28,14 +35,14 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            artifact: anything-gpui-windows-x64
-            exe: anything-native-preview.exe
+            artifact: anything-downloader-windows-x64
+            packager: windows
           - os: macos-latest
-            artifact: anything-gpui-macos-arm64
-            exe: anything-native-preview
+            artifact: anything-downloader-macos-arm64
+            packager: macos
           - os: ubuntu-22.04
-            artifact: anything-gpui-linux-x64
-            exe: anything-native-preview
+            artifact: anything-downloader-linux-x64
+            packager: linux
             linux: true
     runs-on: ${{ matrix.os }}
     steps:
@@ -45,7 +52,7 @@ jobs:
         if: matrix.linux
         run: |
           sudo apt-get update
-          sudo apt-get install -y libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan-dev libfontconfig1-dev libfreetype6-dev libssl-dev pkg-config
+          sudo apt-get install -y libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libvulkan-dev libfontconfig1-dev libfreetype6-dev libssl-dev pkg-config rsync zip curl
 
       - name: Install Rust 1.100.1
         uses: dtolnay/rust-toolchain@1.100.1
@@ -75,45 +82,54 @@ jobs:
         run: cargo build --release --locked
 
       - name: Install NSIS (Windows)
-        if: runner.os == 'Windows'
+        if: matrix.packager == 'windows'
         shell: pwsh
         run: choco install nsis --no-progress -y
 
-      - name: Package portable artifact (Windows)
-        if: runner.os == 'Windows'
+      - name: Package Windows artifacts
+        if: matrix.packager == 'windows'
         shell: pwsh
         run: pwsh -NoProfile -File scripts/package-gpui.ps1 -OutDir dist -SkipBuild -RequireInstaller
 
-      - name: Package portable artifact (Unix)
-        if: runner.os != 'Windows'
+      - name: Package macOS artifacts (.dmg + .app.tar.gz)
+        if: matrix.packager == 'macos'
         shell: bash
-        run: |
-          mkdir -p dist _ext
-          cp "native-ui/target/release/${{ matrix.exe }}" "dist/${{ matrix.exe }}"
-          cp native-ui/README.md dist/README.md
-          [ -f LICENSE ] && cp LICENSE dist/LICENSE || true
-          rsync -a --exclude 'fixtures' extension/ _ext/
-          (cd _ext && zip -qr ../dist/anything-downloader-extension.zip .)
-          rm -rf _ext
-          if command -v sha256sum >/dev/null 2>&1; then
-            (cd dist && sha256sum "${{ matrix.exe }}" anything-downloader-extension.zip > SHA256SUMS.txt)
-          else
-            (cd dist && shasum -a 256 "${{ matrix.exe }}" anything-downloader-extension.zip > SHA256SUMS.txt)
-          fi
-          tar -czf "${{ matrix.artifact }}.tar.gz" -C dist .
+        run: bash scripts/package-gpui-macos.sh dist
 
-      - name: Upload preview artifact (Windows)
-        if: runner.os == 'Windows'
+      - name: Package Linux artifacts (.AppImage + .tar.gz)
+        if: matrix.packager == 'linux'
+        shell: bash
+        run: bash scripts/package-gpui-linux.sh dist
+
+      - name: Upload CI artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: dist/*
           if-no-files-found: error
 
-      - name: Upload preview artifact (Unix)
-        if: runner.os != 'Windows'
-        uses: actions/upload-artifact@v4
+  release-signer:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.100.1
+        uses: dtolnay/rust-toolchain@1.100.1
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.artifact }}.tar.gz
-          if-no-files-found: error
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/release-signer
+
+      - name: Format check
+        working-directory: tools/release-signer
+        run: cargo fmt --check
+
+      - name: Clippy
+        working-directory: tools/release-signer
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Test
+        working-directory: tools/release-signer
+        run: cargo test --locked
