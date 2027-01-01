@@ -53,6 +53,19 @@ fn now_ms() -> u128 {
         .map_or(0, |d| d.as_millis())
 }
 
+fn copy_sqlite_sidecars(src: &Path, dst: &Path) {
+    for suffix in ["-wal", "-shm"] {
+        let mut src_s = src.as_os_str().to_os_string();
+        src_s.push(suffix);
+        let src_side = PathBuf::from(src_s);
+        if src_side.is_file() {
+            let mut dst_s = dst.as_os_str().to_os_string();
+            dst_s.push(suffix);
+            let _ = std::fs::copy(&src_side, PathBuf::from(dst_s));
+        }
+    }
+}
+
 fn remove_sqlite_sidecars(db_path: &Path) {
     for suffix in ["-wal", "-shm"] {
         let mut s = db_path.as_os_str().to_os_string();
@@ -171,16 +184,7 @@ pub(crate) async fn migrate_sqlite_with_backup(
     let stamp = now_ms();
     let staging_db = backups_dir.join(format!("staging-{stamp}.sqlite"));
     std::fs::copy(source_db, &staging_db).map_err(|e| format!("复制源数据库到临时区失败：{e}"))?;
-    for suffix in ["-wal", "-shm"] {
-        let mut src_side = source_db.as_os_str().to_os_string();
-        src_side.push(suffix);
-        let src_side = PathBuf::from(src_side);
-        if src_side.is_file() {
-            let mut dst_side = staging_db.as_os_str().to_os_string();
-            dst_side.push(suffix);
-            let _ = std::fs::copy(&src_side, PathBuf::from(dst_side));
-        }
-    }
+    copy_sqlite_sidecars(source_db, &staging_db);
 
     let migrated_tasks = {
         let staged = Engine::open(&staging_db)
@@ -198,6 +202,7 @@ pub(crate) async fn migrate_sqlite_with_backup(
     let backup_path = if target_db.exists() {
         let bp = backups_dir.join(format!("tasks-backup-{stamp}.sqlite"));
         std::fs::copy(&target_db, &bp).map_err(|e| format!("备份现有数据库失败：{e}"))?;
+        copy_sqlite_sidecars(&target_db, &bp);
         Some(bp)
     } else {
         None
@@ -205,6 +210,7 @@ pub(crate) async fn migrate_sqlite_with_backup(
 
     remove_sqlite_sidecars(&target_db);
     std::fs::copy(&staging_db, &target_db).map_err(|e| format!("写入目标数据库失败：{e}"))?;
+    copy_sqlite_sidecars(&staging_db, &target_db);
     let _ = std::fs::remove_file(&staging_db);
     remove_sqlite_sidecars(&staging_db);
 
@@ -235,6 +241,7 @@ pub(crate) fn rollback_migration(backup_db: &Path, preview_root: &Path) -> Resul
     let target_db = crate::service::db_path(preview_root);
     remove_sqlite_sidecars(&target_db);
     std::fs::copy(backup_db, &target_db).map_err(|e| format!("恢复备份失败：{e}"))?;
+    copy_sqlite_sidecars(backup_db, &target_db);
     Ok(())
 }
 
