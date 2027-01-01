@@ -10,7 +10,7 @@
 |D03|Windows 独立预览接入 dl-engine|本地 HTTP 闭环通过，积压与异常退出待补测|U03 七张截图初检通过|
 |D04–05|全功能接入已交付（高级操作/嗅探/HLS/确认流）|C04–05 本地集成 28 项通过，异常强杀与媒体合并全集待补测|U04–05 静态复核无硬性阻断，动态/IME/多 DPI 待补|
 |D06–07|设置持久化/诊断/扩展 HTTP 桥接与桌面集成已交付|本地协议/隔离/注册表未污染已核，跨平台与无闪窗待补|U06 静态复核无硬性阻断，U07 托盘与重连待实测|
-|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（全部 5 项延期项已纳入：电源动作与 30 秒倒计时、独立完成浮窗、GPUI 拖拽队列排序、全文正文搜索、独立网速测试窗口；并接入 Windows CI NSIS 自动打包）|C08–09 全仓本地回归通过（`native-ui` **60/60** / 工作区 201 / 扩展 transport / 前端 11），新一轮三平台 CI 待本次推送验证|U08–09 独立复核 **7/7 通过**（0 阻断，全套 **30** 张截图归档）；多 DPI/真实 IME 候选窗/macOS/Linux 实机交互待测|
+|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（全部 5 项延期项已纳入：电源动作与 30 秒倒计时、独立完成浮窗、GPUI 拖拽队列排序、全文正文搜索、独立网速测试窗口；并接入 Windows CI NSIS 自动打包）|C08–09 全仓本地回归与三平台 CI 通过（`GPUI Preview CI #53061157086`，Windows/macOS/Ubuntu 各 `60/60`、`clippy -D warnings` 零警告、Windows CI 产出 NSIS `*-setup.exe`；工作区 201 / 扩展 transport / 前端 11）；正式签名待配置|U08–09 独立复核 **7/7 通过**（0 阻断，全套 **30** 张截图归档）；多 DPI/真实 IME 候选窗/macOS/Linux 实机交互待测|
 
 ## C00 · Codex 独立复核
 
@@ -401,3 +401,7 @@ Antigravity 两条开发线并行交付，Codex 复审后集成。Windows 标题
   - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
   - `.smoke/Anything-GPUI-full-windows-x64.zip`（`17,174,005` bytes）：SHA256 `6ABB9DD419BEBED4877B1EDEC08B4A96CD999DF813BDBC477169F84F4819E37E`
   - `.smoke/Anything-GPUI-full-screenshots.zip`（30 张 PNG，`2,223,187` bytes）：SHA256 `225223B87C9C0983F1B1147F0F1E86B84172F4519A5F4DBCD1ED480D7B4301E2`
+- **三平台 CI 全绿结果（Run [`#53061157086`](https://github.com/CavinHuang/any-downloader/actions/runs/53061157086) · 提交 `bf735f1`）**：
+  - `windows-latest`（job `164306231984`，`5m29s`）：**60 passed, 0 failed, 0 ignored**（3.39s）；已自动安装 NSIS 并产出上传 `anything-gpui-windows-x64`（`28,537,781` bytes，内含 `Anything-GPUI-v0.9.0-preview.1-windows-x64-setup.exe` `11,236,267` bytes SHA256 `567E781CB36793FF2FC7119DEBC489B475BAC4071433F9AE267ED1AB94A52706` 及 `Anything-GPUI-v0.9.0-preview.1-windows-x64.zip` `17,181,910` bytes SHA256 `D36EC5BF1338BCC5BC2460DCF1693383CD5AD8F36856DE6B4D17E2BF12363EB3`）。
+  - `macos-latest`（arm64，job `164306231675`，`2m38s`）：**60 passed, 0 failed, 0 ignored**（2.51s）；产物 `anything-gpui-macos-arm64`（`15,978,584` bytes）。
+  - `ubuntu-22.04`（x64，job `164306232273`，`2m27s`）：**60 passed, 0 failed, 0 ignored**（3.07s）；产物 `anything-gpui-linux-x64`（`26,110,809` bytes）。
