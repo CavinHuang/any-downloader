@@ -215,8 +215,8 @@ impl Render for CompletedPopup {
             .items_center()
             .justify_between()
             .gap_2()
-            .px_4()
-            .py_3()
+            .px(px(16.0))
+            .py(px(12.0))
             .bg(header_bg)
             .border_b_1()
             .border_color(border)
@@ -251,8 +251,8 @@ impl Render for CompletedPopup {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .p_4()
-            .gap_3()
+            .p(px(16.0))
+            .gap(px(12.0))
             .overflow_y_scrollbar()
             .id("completed-popup-body");
 

@@ -144,7 +144,7 @@ impl MainView {
         let quick_bar = div()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(8.))
             .flex_shrink_0()
             .child(
                 div().flex_1().min_w(px(160.)).child(
@@ -183,7 +183,7 @@ impl MainView {
         let toolbar = div()
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(8.))
             .flex_shrink_0()
             .child(
                 div().flex_1().min_w(px(140.)).child(
@@ -242,14 +242,14 @@ impl MainView {
             .flex_wrap()
             .items_center()
             .justify_between()
-            .gap(px(6.))
+            .gap(px(8.))
             .flex_shrink_0()
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(px(8.))
                     .child(btn("batch-all", "全选", false, cx, |s, _, _| {
                         if s.matched.is_empty() {
                             s.notice = "当前列表无可选项".into();
@@ -295,7 +295,7 @@ impl MainView {
             .flex()
             .items_center()
             .gap(px(8.))
-            .h(px(28.))
+            .h(px(34.))
             .px(px(10.))
             .pr(px(16.))
             .flex_shrink_0()
@@ -400,14 +400,15 @@ impl MainView {
             .min_w_0()
             .min_h_0()
             .bg(canvas_bg)
-            .p(px(12.))
-            .gap(px(8.))
+            .px(px(20.))
+            .py(px(16.))
+            .gap(px(14.))
             .child(header)
             .child(if self.selected.is_empty() {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
+                    .gap(px(12.))
                     .child(quick_bar)
                     .child(toolbar)
                     .into_any_element()
@@ -511,8 +512,8 @@ impl MainView {
             .items_center()
             .justify_between()
             .gap(px(6.))
-            .px(px(12.))
-            .py(px(10.))
+            .px(px(16.))
+            .py(px(12.))
             .bg(list_head)
             .border_b_1()
             .border_color(border)
@@ -570,9 +571,9 @@ impl MainView {
         let mut body = div()
             .flex()
             .flex_col()
-            .gap(px(10.))
-            .p(px(12.))
-            .pb(px(20.))
+            .gap(px(14.))
+            .p(px(16.))
+            .pb(px(24.))
             .child(
                 div()
                     .flex()
@@ -595,7 +596,7 @@ impl MainView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
+                    .gap(px(6.))
                     .text_size(px(11.5))
                     .text_color(muted)
                     .child(format!("来源：{}", item.url))
@@ -605,7 +606,7 @@ impl MainView {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
+                    .gap(px(6.))
                     .child(
                         div()
                             .flex()
@@ -721,8 +722,8 @@ impl MainView {
         };
         div()
             .h_full()
-            .py(px(12.))
-            .pr(px(12.))
+            .py(px(16.))
+            .pr(px(16.))
             .bg(canvas_bg)
             .flex()
             .flex_col()
@@ -942,6 +943,34 @@ impl MainView {
     }
 
     fn empty_state(&self, cx: &mut Context<Self>) -> AnyElement {
+        fn empty_cta_btn(
+            id: &'static str,
+            icon: LucideIcon,
+            label: &'static str,
+            primary: bool,
+            cx: &mut Context<MainView>,
+            action: impl Fn(&mut MainView, &mut Window, &mut Context<MainView>) + 'static,
+        ) -> Button {
+            let b = Button::new(ElementId::Name(id.into()))
+                .accessibility_label(label)
+                .h(px(44.0))
+                .min_w(px(168.0))
+                .px(px(28.0))
+                .rounded(px(10.0))
+                .child(Icon::new(icon).size(px(18.0)))
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(label),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    action(this, window, cx);
+                    cx.notify();
+                }));
+            if primary { b.primary() } else { b }
+        }
+
         let has_tasks = !self.tasks.is_empty();
         let title = if has_tasks {
             "没有匹配的任务"
@@ -955,47 +984,39 @@ impl MainView {
         } else {
             "当前内存预览列表为空，点击下方按钮创建下载任务"
         };
-        let mut actions = div().flex().items_center().justify_center().gap(px(10.));
+        let mut actions = div().flex().items_center().justify_center().gap(px(12.));
         if has_tasks {
-            actions = actions.child(
-                btn_icon(
-                    "empty-reset",
-                    LucideIcon::RotateCcw,
-                    "重置筛选与搜索",
-                    true,
-                    cx,
-                    |s, window, cx| {
-                        s.filter = 0;
-                        s.query.clear();
-                        s.clear_content_search();
-                        s.input.update(cx, |i, cx| i.set_value("", window, cx));
-                        s.refresh();
-                        s.notice = "已重置筛选条件".into();
-                    },
-                )
-                .large()
-                .px_5(),
-            );
-        }
-        actions = actions.child(
-            btn_icon(
-                "empty-new",
-                LucideIcon::Plus,
-                "新建下载",
-                !has_tasks,
+            actions = actions.child(empty_cta_btn(
+                "empty-reset",
+                LucideIcon::RotateCcw,
+                "重置筛选与搜索",
+                true,
                 cx,
-                |s, _, _| {
-                    s.go(1);
+                |s, window, cx| {
+                    s.filter = 0;
+                    s.query.clear();
+                    s.clear_content_search();
+                    s.input.update(cx, |i, cx| i.set_value("", window, cx));
+                    s.refresh();
+                    s.notice = "已重置筛选条件".into();
                 },
-            )
-            .large()
-            .px_5(),
-        );
+            ));
+        }
+        actions = actions.child(empty_cta_btn(
+            "empty-new",
+            LucideIcon::Plus,
+            "新建下载",
+            !has_tasks,
+            cx,
+            |s, _, _| {
+                s.go(1);
+            },
+        ));
 
         let primary = cx.theme().primary;
         Empty::new()
-            .gap_5()
-            .p_8()
+            .gap(px(18.0))
+            .p(px(20.0))
             .header(
                 EmptyHeader::new()
                     .max_w(px(460.0))

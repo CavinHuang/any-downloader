@@ -161,7 +161,7 @@ impl MainView {
             input_box = input_box.child(Alert::warning("cap-err", SharedString::from(err.clone())));
         }
 
-        let mut body = div().flex().flex_col().gap_3().child(input_box);
+        let mut body = div().flex().flex_col().gap(px(16.0)).child(input_box);
         if !c.sniff_items.is_empty() || c.sniff_busy {
             body = body.child(self.render_sniff_panel(cx));
         }

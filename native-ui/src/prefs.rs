@@ -167,7 +167,7 @@ impl MainView {
                 }))
                 .children(TABS.iter().map(|(_, name)| Tab::new().label(*name))),
         );
-        let mut body = div().flex().flex_col().gap_3().child(tabs);
+        let mut body = div().flex().flex_col().gap(px(16.0)).child(tabs);
         body = match self.prefs.tab {
             0 => body.child(self.common_tab(cx)),
             1 => body.child(self.proxy_tab(cx)),
@@ -639,6 +639,7 @@ impl MainView {
             }));
         }
         let form = v_form()
+            .gap_y(px(16.0))
             .child(
                 field().label("默认下载目录（绝对路径）").child(
                     line()
@@ -755,6 +756,7 @@ impl MainView {
                 .child(Input::new(&self.proxy).disabled(true))
         };
         let form = v_form()
+            .gap_y(px(16.0))
             .child(field().label("代理模式").child(modes))
             .child(
                 field()
@@ -789,6 +791,7 @@ impl MainView {
             }));
         }
         let form = v_form()
+            .gap_y(px(16.0))
             .child(
                 field().label("yt-dlp 可执行文件路径").child(
                     line()
@@ -895,7 +898,7 @@ impl MainView {
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(16.0))
             .child(
                 panel(cx)
                     .child(field_label("同名文件冲突策略与文件属性", cx))

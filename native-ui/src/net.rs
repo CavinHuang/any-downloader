@@ -3,10 +3,420 @@ use dl_engine::site_adapt::MirrorLatency;
 use dl_net::diag::{SpeedProgress, SpeedTestResult};
 use serde_json::Value;
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 const MAX_SPEED_SAMPLES: usize = 40;
+const SPEED_MAX_BYTES: u64 = 64 * 1024 * 1024;
+const SPEED_WORKERS: usize = 4;
+
+#[derive(Clone, Debug)]
+struct SpeedTarget {
+    label: &'static str,
+    ping_url: String,
+    ping_head: bool,
+    download_url: String,
+}
+
+impl SpeedTarget {
+    fn static_node(
+        label: &'static str,
+        ping_url: &'static str,
+        ping_head: bool,
+        download_url: &'static str,
+    ) -> Self {
+        Self {
+            label,
+            ping_url: ping_url.to_string(),
+            ping_head,
+            download_url: download_url.to_string(),
+        }
+    }
+}
+
+struct AliveWorkerGuard(Arc<AtomicUsize>);
+
+impl Drop for AliveWorkerGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
+fn speed_targets_for_server(server_id: &str) -> Vec<SpeedTarget> {
+    let cf = || {
+        SpeedTarget::static_node(
+            "Cloudflare Global",
+            "https://speed.cloudflare.com/__down?bytes=0",
+            false,
+            "https://speed.cloudflare.com/__down?bytes=26214400",
+        )
+    };
+    let google = || {
+        SpeedTarget::static_node(
+            "Google CDN",
+            "https://dl.google.com/chrome/install/GoogleChromeStandaloneEnterprise64.msi",
+            true,
+            "https://dl.google.com/chrome/install/GoogleChromeStandaloneEnterprise64.msi",
+        )
+    };
+    let aliyun = || {
+        SpeedTarget::static_node(
+            "阿里云镜像",
+            "https://mirrors.aliyun.com/ubuntu/ls-lR.gz",
+            true,
+            "https://mirrors.aliyun.com/ubuntu/ls-lR.gz",
+        )
+    };
+    let tencent = || {
+        SpeedTarget::static_node(
+            "腾讯云镜像",
+            "https://mirrors.cloud.tencent.com/ubuntu/ls-lR.gz",
+            true,
+            "https://mirrors.cloud.tencent.com/ubuntu/ls-lR.gz",
+        )
+    };
+    let cachefly = || {
+        SpeedTarget::static_node(
+            "CacheFly CDN",
+            "https://cachefly.cachefly.net/10mb.test",
+            true,
+            "https://cachefly.cachefly.net/10mb.test",
+        )
+    };
+    match server_id {
+        "cloudflare" => vec![cf()],
+        "google" => vec![google()],
+        "cn" => vec![aliyun(), tencent()],
+        "cachefly" => vec![cachefly()],
+        _ => vec![cf(), google(), aliyun(), tencent(), cachefly()],
+    }
+}
+
+fn compute_rtt_stats(samples: &[u64]) -> (Option<u64>, Option<u64>) {
+    if samples.is_empty() {
+        return (None, None);
+    }
+    let avg = samples.iter().sum::<u64>() / samples.len() as u64;
+    if samples.len() < 2 {
+        return (Some(avg), None);
+    }
+    let diffs: u64 = samples.windows(2).map(|w| w[0].abs_diff(w[1])).sum();
+    let jitter = diffs / (samples.len() - 1) as u64;
+    (Some(avg), Some(jitter))
+}
+
+async fn probe_one_rtt(
+    client: &reqwest::Client,
+    target: &SpeedTarget,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Option<u64> {
+    if cancel.is_cancelled() {
+        return None;
+    }
+    let t0 = Instant::now();
+    let fut = async {
+        let req = if target.ping_head {
+            client.head(&target.ping_url)
+        } else {
+            client.get(&target.ping_url)
+        };
+        let resp = req.send().await?;
+        let ok = resp.status().is_success();
+        if ok && !target.ping_head {
+            let _ = resp.bytes().await;
+        }
+        Ok::<bool, reqwest::Error>(ok)
+    };
+    let ok = tokio::select! {
+        _ = cancel.cancelled() => return None,
+        r = tokio::time::timeout(timeout, fut) => matches!(r, Ok(Ok(true))),
+    };
+    ok.then(|| t0.elapsed().as_millis() as u64)
+}
+
+async fn measure_target_download(
+    worker_client: &reqwest::Client,
+    target: &SpeedTarget,
+    latency_ms: Option<u64>,
+    jitter_ms: Option<u64>,
+    duration: Duration,
+    cancel: &CancellationToken,
+    on_progress: &Arc<dyn Fn(SpeedProgress) + Send + Sync>,
+) -> SpeedTestResult {
+    let bytes_counter = Arc::new(AtomicU64::new(0));
+    let worker_cancel = cancel.child_token();
+    let alive_workers = Arc::new(AtomicUsize::new(SPEED_WORKERS));
+    let mut join = JoinSet::new();
+
+    for _ in 0..SPEED_WORKERS {
+        let cl = worker_client.clone();
+        let url = target.download_url.clone();
+        let counter = bytes_counter.clone();
+        let tok = worker_cancel.clone();
+        let alive = alive_workers.clone();
+        join.spawn(async move {
+            let _guard = AliveWorkerGuard(alive);
+            loop {
+                if tok.is_cancelled() || counter.load(Ordering::Relaxed) >= SPEED_MAX_BYTES {
+                    break;
+                }
+                let resp = tokio::select! {
+                    _ = tok.cancelled() => break,
+                    r = dl_net::identity_headers(cl.get(&url)).send() => match r {
+                        Ok(resp) if resp.status().is_success() => resp,
+                        _ => break,
+                    }
+                };
+                let mut resp = resp;
+                loop {
+                    let chunk = tokio::select! {
+                        _ = tok.cancelled() => break,
+                        c = resp.chunk() => match c {
+                            Ok(Some(b)) => b,
+                            _ => break,
+                        }
+                    };
+                    let total = counter.fetch_add(chunk.len() as u64, Ordering::Relaxed)
+                        + chunk.len() as u64;
+                    if total >= SPEED_MAX_BYTES {
+                        tok.cancel();
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    let start = Instant::now();
+    let mut last_tick = start;
+    let mut last_bytes = 0u64;
+    let mut peak_bps = 0u64;
+    let mut ticker = tokio::time::interval(Duration::from_millis(250));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let deadline = tokio::time::sleep(duration);
+    tokio::pin!(deadline);
+
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = &mut deadline => break,
+            _ = ticker.tick() => {
+                let now = Instant::now();
+                let cur_bytes = bytes_counter.load(Ordering::Relaxed);
+                let dt = now.duration_since(last_tick).as_secs_f64();
+                let elapsed = now.duration_since(start);
+                let current_bps = if dt > 0.05 {
+                    ((cur_bytes.saturating_sub(last_bytes)) as f64 / dt) as u64
+                } else {
+                    0
+                };
+                let elapsed_secs = elapsed.as_secs_f64().max(0.05);
+                let avg_bps = (cur_bytes as f64 / elapsed_secs) as u64;
+                if current_bps > peak_bps {
+                    peak_bps = current_bps;
+                }
+                last_tick = now;
+                last_bytes = cur_bytes;
+
+                if cur_bytes > 0 || alive_workers.load(Ordering::Acquire) > 0 {
+                    on_progress(SpeedProgress {
+                        phase: "download".into(),
+                        elapsed_ms: elapsed.as_millis() as u64,
+                        bytes: cur_bytes,
+                        current_bps,
+                        avg_bps,
+                        peak_bps,
+                        latency_ms,
+                        jitter_ms,
+                        server: target.label.into(),
+                    });
+                }
+
+                if worker_cancel.is_cancelled() || alive_workers.load(Ordering::Acquire) == 0 {
+                    break;
+                }
+            }
+        }
+    }
+
+    worker_cancel.cancel();
+    while join.join_next().await.is_some() {}
+
+    let elapsed_ms = start.elapsed().as_millis().max(1) as u64;
+    let total_bytes = bytes_counter.load(Ordering::Relaxed);
+    let avg_bps = total_bytes.saturating_mul(1000) / elapsed_ms;
+    peak_bps = peak_bps.max(avg_bps);
+    SpeedTestResult {
+        server: target.label.into(),
+        latency_ms,
+        jitter_ms,
+        avg_bps,
+        peak_bps,
+        bytes: total_bytes,
+        elapsed_ms,
+        canceled: cancel.is_cancelled(),
+    }
+}
+
+async fn run_speed_test_targets(
+    proxy: Option<&str>,
+    targets: Vec<SpeedTarget>,
+    duration: Duration,
+    cancel: CancellationToken,
+    on_progress: impl Fn(SpeedProgress) + Send + Sync + 'static,
+) -> Result<SpeedTestResult, String> {
+    if targets.is_empty() {
+        return Err("未配置可用测速节点".into());
+    }
+    let progress: Arc<dyn Fn(SpeedProgress) + Send + Sync> = Arc::new(on_progress);
+    let initial_label = targets[0].label;
+    progress(SpeedProgress {
+        phase: "ping".into(),
+        elapsed_ms: 0,
+        bytes: 0,
+        current_bps: 0,
+        avg_bps: 0,
+        peak_bps: 0,
+        latency_ms: None,
+        jitter_ms: None,
+        server: initial_label.into(),
+    });
+
+    let ping_client =
+        dl_net::build_client(proxy).map_err(|_| "代理配置无效，请检查代理设置".to_string())?;
+    let worker_client = dl_net::build_pooled_worker_client(proxy, SPEED_WORKERS)
+        .map_err(|_| "代理配置无效，请检查代理设置".to_string())?;
+
+    let mut ordered: Vec<(usize, Option<u64>, Option<u64>)> = Vec::with_capacity(targets.len());
+    if targets.len() > 1 {
+        let mut probes = JoinSet::new();
+        for (idx, tgt) in targets.iter().cloned().enumerate() {
+            let cl = ping_client.clone();
+            let tok = cancel.clone();
+            probes.spawn(async move {
+                let rtt = probe_one_rtt(&cl, &tgt, Duration::from_secs(3), &tok).await;
+                (idx, rtt)
+            });
+        }
+        let mut hits: Vec<(usize, u64)> = Vec::new();
+        while let Some(joined) = probes.join_next().await {
+            if let Ok((idx, Some(rtt))) = joined {
+                hits.push((idx, rtt));
+            }
+        }
+        if cancel.is_cancelled() {
+            return Ok(SpeedTestResult {
+                server: initial_label.into(),
+                latency_ms: None,
+                jitter_ms: None,
+                avg_bps: 0,
+                peak_bps: 0,
+                bytes: 0,
+                elapsed_ms: 0,
+                canceled: true,
+            });
+        }
+        hits.sort_by_key(|&(idx, rtt)| (rtt, idx));
+        if !hits.is_empty() {
+            let (top_idx, top_rtt) = hits[0];
+            let mut samples = vec![top_rtt];
+            for _ in 0..2 {
+                if let Some(rtt) = probe_one_rtt(
+                    &ping_client,
+                    &targets[top_idx],
+                    Duration::from_millis(2500),
+                    &cancel,
+                )
+                .await
+                {
+                    samples.push(rtt);
+                }
+            }
+            let (lat, jit) = compute_rtt_stats(&samples);
+            ordered.push((top_idx, lat, jit));
+            for (idx, rtt) in hits.into_iter().skip(1) {
+                ordered.push((idx, Some(rtt), None));
+            }
+        } else {
+            for idx in 0..targets.len() {
+                ordered.push((idx, None, None));
+            }
+        }
+    } else {
+        let mut samples = Vec::with_capacity(3);
+        for _ in 0..3 {
+            if let Some(rtt) = probe_one_rtt(
+                &ping_client,
+                &targets[0],
+                Duration::from_millis(2500),
+                &cancel,
+            )
+            .await
+            {
+                samples.push(rtt);
+            }
+        }
+        let (lat, jit) = compute_rtt_stats(&samples);
+        ordered.push((0, lat, jit));
+    }
+
+    for (idx, lat, jit) in ordered {
+        if cancel.is_cancelled() {
+            return Ok(SpeedTestResult {
+                server: targets[idx].label.into(),
+                latency_ms: lat,
+                jitter_ms: jit,
+                avg_bps: 0,
+                peak_bps: 0,
+                bytes: 0,
+                elapsed_ms: 0,
+                canceled: true,
+            });
+        }
+        let tgt = &targets[idx];
+        progress(SpeedProgress {
+            phase: "download".into(),
+            elapsed_ms: 0,
+            bytes: 0,
+            current_bps: 0,
+            avg_bps: 0,
+            peak_bps: 0,
+            latency_ms: lat,
+            jitter_ms: jit,
+            server: tgt.label.into(),
+        });
+        let result =
+            measure_target_download(&worker_client, tgt, lat, jit, duration, &cancel, &progress)
+                .await;
+        if result.canceled || result.bytes > 0 {
+            progress(SpeedProgress {
+                phase: "done".into(),
+                elapsed_ms: result.elapsed_ms,
+                bytes: result.bytes,
+                current_bps: result.avg_bps,
+                avg_bps: result.avg_bps,
+                peak_bps: result.peak_bps,
+                latency_ms: result.latency_ms,
+                jitter_ms: result.jitter_ms,
+                server: result.server.clone(),
+            });
+            return Ok(result);
+        }
+    }
+
+    if targets.len() == 1 {
+        Err(format!(
+            "{} 节点不可达（可能被代理规则拦截），建议切换“自动优选”或“国内镜像”",
+            targets[0].label
+        ))
+    } else {
+        Err("所有测速节点均不可达，请检查网络连接或代理配置".to_string())
+    }
+}
 
 const SERVICES: [(&str, &str, bool); 12] = [
     ("Google", "Google", false),
@@ -620,7 +1030,7 @@ impl MainView {
         let body = div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(px(16.0))
             .child(ip_card)
             .child(svc_card)
             .child(speed_card)
@@ -834,22 +1244,30 @@ impl MainView {
                 return;
             };
             let ui_cb = ui.clone();
-            let res = dl_net::diag::run_speed_test(proxy.as_deref(), server, tok, move |pr| {
-                ui_cb.post(move |s, _, cx| {
-                    if s.net.speed_seq == seq && s.net.speed_busy {
-                        if pr.phase == "download" || pr.phase == "downloading" {
-                            if s.net.speed_samples.len() >= MAX_SPEED_SAMPLES {
-                                s.net.speed_samples.pop_front();
+            let targets = speed_targets_for_server(server);
+            let res = run_speed_test_targets(
+                proxy.as_deref(),
+                targets,
+                Duration::from_secs(8),
+                tok,
+                move |pr| {
+                    ui_cb.post(move |s, _, cx| {
+                        if s.net.speed_seq == seq && s.net.speed_busy {
+                            if (pr.phase == "download" || pr.phase == "downloading")
+                                && (pr.elapsed_ms > 0 || pr.bytes > 0)
+                            {
+                                if s.net.speed_samples.len() >= MAX_SPEED_SAMPLES {
+                                    s.net.speed_samples.pop_front();
+                                }
+                                s.net.speed_samples.push_back(pr.current_bps);
                             }
-                            s.net.speed_samples.push_back(pr.current_bps);
+                            s.net.speed_prog = Some(pr);
+                            s.sync_speed_popup(cx);
                         }
-                        s.net.speed_prog = Some(pr);
-                        s.sync_speed_popup(cx);
-                    }
-                });
-            })
-            .await
-            .map_err(|_| "测速失败，请检查网络或代理设置".to_string());
+                    });
+                },
+            )
+            .await;
             ui.post(move |s, _, cx| {
                 if s.net.speed_seq != seq {
                     return;
@@ -921,8 +1339,105 @@ impl MainView {
 
 #[cfg(test)]
 mod tests {
-    use super::{MirrorLatency, fmt_risk, sort_mirror_latencies, strip_creds};
+    use super::{
+        MirrorLatency, SpeedTarget, compute_rtt_stats, fmt_risk, run_speed_test_targets,
+        sort_mirror_latencies, speed_targets_for_server, strip_creds,
+    };
     use serde_json::json;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn speed_targets_and_latency_stats_cover_all_modes() {
+        assert_eq!(speed_targets_for_server("auto").len(), 5);
+        assert_eq!(speed_targets_for_server("cloudflare").len(), 1);
+        assert_eq!(speed_targets_for_server("google").len(), 1);
+        assert_eq!(speed_targets_for_server("cn").len(), 2);
+        assert_eq!(speed_targets_for_server("cachefly").len(), 1);
+        assert_eq!(compute_rtt_stats(&[]), (None, None));
+        assert_eq!(compute_rtt_stats(&[42]), (Some(42), None));
+        assert_eq!(compute_rtt_stats(&[20, 40, 30]), (Some(30), Some(15)));
+    }
+
+    #[tokio::test]
+    async fn speed_test_falls_back_from_dead_node_and_streams_real_bytes() {
+        let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_addr = dead.local_addr().unwrap();
+        drop(dead);
+
+        let live = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let live_addr = live.local_addr().unwrap();
+        let payload = Arc::new(vec![b'x'; 256 * 1024]);
+        let server_task = tokio::spawn({
+            let payload = payload.clone();
+            async move {
+                loop {
+                    let Ok((mut sock, _)) = live.accept().await else {
+                        break;
+                    };
+                    let body = payload.clone();
+                    tokio::spawn(async move {
+                        let mut req = [0u8; 1024];
+                        let n = sock.read(&mut req).await.unwrap_or(0);
+                        let is_head = req[..n].starts_with(b"HEAD ");
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = sock.write_all(head.as_bytes()).await;
+                        if !is_head {
+                            let _ = sock.write_all(&body).await;
+                        }
+                        let _ = sock.shutdown().await;
+                    });
+                }
+            }
+        });
+
+        let dead_url = format!("http://{dead_addr}/dead.bin");
+        let live_url = format!("http://{live_addr}/live.bin");
+        let targets = vec![
+            SpeedTarget {
+                label: "Dead Node",
+                ping_url: dead_url.clone(),
+                ping_head: true,
+                download_url: dead_url,
+            },
+            SpeedTarget {
+                label: "Live Local",
+                ping_url: live_url.clone(),
+                ping_head: true,
+                download_url: live_url,
+            },
+        ];
+
+        let phases = Arc::new(Mutex::new(Vec::<String>::new()));
+        let phases_cb = phases.clone();
+        let tok = CancellationToken::new();
+        let res = run_speed_test_targets(
+            Some(dl_net::DIRECT_PROXY),
+            targets,
+            Duration::from_millis(800),
+            tok,
+            move |pr| {
+                phases_cb.lock().unwrap().push(pr.phase);
+            },
+        )
+        .await
+        .unwrap();
+
+        server_task.abort();
+        assert_eq!(res.server, "Live Local");
+        assert!(!res.canceled);
+        assert!(res.bytes > 0);
+        assert!(res.avg_bps > 0);
+        assert!(res.peak_bps > 0);
+        assert!(res.latency_ms.is_some());
+        assert!(phases.lock().unwrap().iter().any(|p| p == "download"));
+    }
 
     #[test]
     fn sort_mirror_latencies_orders_fastest_first() {

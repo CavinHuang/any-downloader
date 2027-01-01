@@ -669,8 +669,8 @@ impl Render for ConfirmPopup {
             .items_center()
             .justify_between()
             .gap_2()
-            .px_4()
-            .py_3()
+            .px(px(18.0))
+            .py(px(12.0))
             .bg(header_bg)
             .border_b_1()
             .border_color(border)
@@ -679,7 +679,7 @@ impl Render for ConfirmPopup {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
+                    .gap(px(4.0))
                     .child(
                         Label::new("确认下载")
                             .text_size(px(17.0))
@@ -708,9 +708,10 @@ impl Render for ConfirmPopup {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .p_4()
-            .pb_6()
-            .gap_3();
+            .px(px(18.0))
+            .pt(px(16.0))
+            .pb(px(24.0))
+            .gap(px(14.0));
 
         if self.single {
             let mut file_card = panel(cx);
@@ -1186,9 +1187,9 @@ impl Render for ProgressPopup {
         let mut top = div()
             .flex()
             .flex_col()
-            .gap_2()
-            .px_4()
-            .py_3()
+            .gap(px(10.0))
+            .px(px(18.0))
+            .py(px(12.0))
             .bg(header_bg)
             .border_b_1()
             .border_color(border)
@@ -1270,9 +1271,10 @@ impl Render for ProgressPopup {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .p_4()
-            .pb_6()
-            .gap_3();
+            .px(px(18.0))
+            .pt(px(16.0))
+            .pb(px(24.0))
+            .gap(px(14.0));
 
         if let Some(pc) = self.power_countdown {
             let v_abort = view.clone();
@@ -1996,17 +1998,29 @@ impl MainView {
         let records = self.tracked_records_snapshot();
         let done_action = self.popups.done_action;
         let power_countdown = self.popups.power_countdown;
+        let win = h.window;
+        if !cx.windows().contains(&win) {
+            self.popups.progress = None;
+            return;
+        }
         let view = h.view.clone();
-        let alive = h
-            .window
+        if win
             .update(cx, |_, w, cx| {
+                let targets_c = targets.clone();
+                let records_c = records.clone();
                 view.update(cx, |v, cx| {
-                    v.sync_state(targets, records, done_action, power_countdown, w, cx)
+                    v.sync_state(targets_c, records_c, done_action, power_countdown, w, cx)
                 });
             })
-            .is_ok();
-        if !alive {
-            self.popups.progress = None;
+            .is_err()
+        {
+            cx.defer(move |cx| {
+                let _ = win.update(cx, |_, w, cx| {
+                    view.update(cx, |v, cx| {
+                        v.sync_state(targets, records, done_action, power_countdown, w, cx)
+                    });
+                });
+            });
         }
     }
 

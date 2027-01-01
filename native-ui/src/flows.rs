@@ -126,9 +126,10 @@ pub(super) fn page_frame(
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .p_4()
-        .pb_6()
-        .gap_3();
+        .px(px(20.0))
+        .pt(px(18.0))
+        .pb(px(28.0))
+        .gap(px(16.0));
     div()
         .flex()
         .flex_col()
@@ -143,8 +144,8 @@ pub(super) fn page_frame(
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .px_4()
-                .py_3()
+                .px(px(20.0))
+                .py(px(14.0))
                 .bg(header_bg)
                 .border_b_1()
                 .border_color(border)
@@ -155,7 +156,7 @@ pub(super) fn page_frame(
                         .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .gap(px(2.0))
+                        .gap(px(4.0))
                         .child(
                             Label::new(title)
                                 .text_size(px(18.0))
@@ -545,7 +546,7 @@ impl MainView {
                     LucideIcon::ChevronDown
                 }),
             );
-        let mut adv_body = div().w_full().flex().flex_col().gap_2().pt_2();
+        let mut adv_body = div().w_full().flex().flex_col().gap(px(12.0)).pt(px(8.0));
         if !real {
             adv_body = adv_body.child(
                 div()

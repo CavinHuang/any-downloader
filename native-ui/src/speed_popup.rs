@@ -1,10 +1,11 @@
 use super::*;
 use crate::popups::build_speed_series;
 
-const SPEED_SERVERS: [(&str, &str); 3] = [
+const SPEED_SERVERS: [(&str, &str); 4] = [
     ("auto", "自动优选"),
     ("cloudflare", "Cloudflare"),
-    ("cachefly", "CacheFly"),
+    ("google", "Google CDN"),
+    ("cn", "国内镜像"),
 ];
 
 pub(crate) fn fmt_mbps(bps: u64) -> String {
@@ -14,6 +15,8 @@ pub(crate) fn fmt_mbps(bps: u64) -> String {
 pub(crate) fn speed_server_label(id: &str) -> &'static str {
     match id {
         "cloudflare" => "Cloudflare",
+        "google" => "Google CDN",
+        "cn" => "国内镜像",
         "cachefly" => "CacheFly",
         _ => "自动优选",
     }
@@ -101,9 +104,9 @@ impl SpeedTestPopup {
 
     fn close_window(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let _ = self.main_view.update(cx, |main, cx| {
-            main.net_cancel_speed(cx);
             main.popups.speed = None;
             main.popups.speed_opening = false;
+            main.net_cancel_speed(cx);
         });
         w.remove_window();
     }
@@ -193,9 +196,9 @@ impl Render for SpeedTestPopup {
         let header = div()
             .flex()
             .flex_col()
-            .gap_2()
-            .px_4()
-            .py_3()
+            .gap(px(10.0))
+            .px(px(18.0))
+            .py(px(12.0))
             .bg(header_bg)
             .border_b_1()
             .border_color(border)
@@ -411,9 +414,10 @@ impl Render for SpeedTestPopup {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .p_4()
-            .pb_6()
-            .gap_3()
+            .px(px(18.0))
+            .pt(px(16.0))
+            .pb(px(24.0))
+            .gap(px(14.0))
             .overflow_y_scrollbar()
             .id("speed-popup-body")
             .child(hero_card)
@@ -439,6 +443,7 @@ impl Render for SpeedTestPopup {
 
         let v_act = view.clone();
         let v_close = view;
+        let main_v = self.main_view.clone();
         let action_btn = if snap.busy {
             Button::new("sp-cancel")
                 .danger()
@@ -450,11 +455,12 @@ impl Render for SpeedTestPopup {
                 })
                 .loading(snap.canceling)
                 .on_click(move |_, _, cx| {
-                    v_act.update(cx, |s, cx| {
-                        let _ = s.main_view.update(cx, |main, cx| {
-                            main.net_cancel_speed(cx);
-                        });
-                    });
+                    if let Ok(snap) = main_v.update(cx, |main, cx| {
+                        main.net_cancel_speed(cx);
+                        main.speed_snapshot()
+                    }) {
+                        v_act.update(cx, |s, cx| s.sync_snapshot(snap, cx));
+                    }
                 })
         } else {
             let server = snap.server;
@@ -468,11 +474,12 @@ impl Render for SpeedTestPopup {
                 .icon(LucideIcon::Gauge)
                 .label(lbl)
                 .on_click(move |_, _, cx| {
-                    v_act.update(cx, |s, cx| {
-                        let _ = s.main_view.update(cx, |main, cx| {
-                            main.net_start_speed(server, cx);
-                        });
-                    });
+                    if let Ok(snap) = main_v.update(cx, |main, cx| {
+                        main.net_start_speed(server, cx);
+                        main.speed_snapshot()
+                    }) {
+                        v_act.update(cx, |s, cx| s.sync_snapshot(snap, cx));
+                    }
                 })
         };
 
@@ -594,16 +601,24 @@ impl MainView {
         let Some(h) = &self.popups.speed else {
             return;
         };
+        let win = h.window;
+        if !cx.windows().contains(&win) {
+            self.popups.speed = None;
+            return;
+        }
         let snap = self.speed_snapshot();
         let view = h.view.clone();
-        let alive = h
-            .window
+        if win
             .update(cx, |_, _, cx| {
-                view.update(cx, |v, cx| v.sync_snapshot(snap, cx));
+                view.update(cx, |v, cx| v.sync_snapshot(snap.clone(), cx));
             })
-            .is_ok();
-        if !alive {
-            self.popups.speed = None;
+            .is_err()
+        {
+            cx.defer(move |cx| {
+                let _ = win.update(cx, |_, _, cx| {
+                    view.update(cx, |v, cx| v.sync_snapshot(snap, cx));
+                });
+            });
         }
     }
 
@@ -637,7 +652,7 @@ impl MainView {
         let dark = self.dark;
         let snap = self.speed_snapshot();
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(620.0), px(540.0)), cx)),
+            window_bounds: Some(WindowBounds::centered(None, size(px(620.0), px(560.0)), cx)),
             window_min_size: Some(size(px(500.0), px(440.0))),
             focus: true,
             show: true,
@@ -681,6 +696,8 @@ mod tests {
         assert_eq!(fmt_mbps(12_500_000), "100.0 Mbps");
         assert_eq!(speed_server_label("auto"), "自动优选");
         assert_eq!(speed_server_label("cloudflare"), "Cloudflare");
+        assert_eq!(speed_server_label("google"), "Google CDN");
+        assert_eq!(speed_server_label("cn"), "国内镜像");
         assert_eq!(speed_server_label("cachefly"), "CacheFly");
         assert_eq!(speed_server_label("other"), "自动优选");
     }

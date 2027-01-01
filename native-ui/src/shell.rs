@@ -75,8 +75,8 @@ fn panel_box(cx: &App) -> GroupBox {
     let mut surface = div()
         .border_1()
         .border_color(cx.theme().border)
-        .p(px(14.0))
-        .gap(px(10.0))
+        .p(px(16.0))
+        .gap(px(14.0))
         .rounded(cx.theme().radius_lg);
     let st = surface.style().clone();
     GroupBox::new().fill().content_style(st)

@@ -404,7 +404,7 @@ impl MainView {
         let body = div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(px(16.0))
             .child(ctrl)
             .child(self.render_pending_card(cx))
             .child(self.render_sniff_card(running, cx))

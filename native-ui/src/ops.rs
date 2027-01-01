@@ -101,7 +101,7 @@ impl MainView {
         let mut root = div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(12.0))
             .text_color(fg)
             .child(field_label("快捷与高级操作", cx))
             .child(quick);

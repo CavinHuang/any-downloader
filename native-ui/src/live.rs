@@ -26,7 +26,7 @@ pub(super) fn live_page(title: &'static str, subtitle: &str, body: Div, cx: &App
         vec![
             body.flex()
                 .flex_col()
-                .gap_3()
+                .gap(px(16.0))
                 .flex_shrink_0()
                 .into_any_element(),
         ],
