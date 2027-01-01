@@ -85,8 +85,12 @@ fn decode_maybe_base64(raw: &str) -> Result<String, String> {
     if trimmed.starts_with("untrusted comment:") {
         return Ok(trimmed.to_string());
     }
+    let compact: String = trimmed
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
     let bytes = STANDARD
-        .decode(trimmed)
+        .decode(&compact)
         .map_err(|e| format!("failed to base64-decode key/signature: {e}"))?;
     String::from_utf8(bytes).map_err(|e| format!("decoded key/signature is not UTF-8: {e}"))
 }
@@ -277,16 +281,39 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use minisign::KeyPair;
+    use minisign::{KeyAlgorithm, KeyPair};
+
+    // Test vector from tauri-cli encrypted with an empty string password.
+    const EMPTY_PW_ENCRYPTED_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHJzaWduIGVuY3J5cHRlZCBzZWNyZXQga2V5ClJXUlRZMEl5dkpDN09RZm5GeVAzc2RuYlNzWVVJelJRQnNIV2JUcGVXZUplWXZXYXpqUUFBQkFBQUFBQUFBQUFBQUlBQUFBQTZrN2RnWGh5dURxSzZiL1ZQSDdNcktiaHRxczQwMXdQelRHbjRNcGVlY1BLMTBxR2dpa3I3dDE1UTVDRDE4MXR4WlQwa1BQaXdxKy9UU2J2QmVSNXhOQWFDeG1GSVllbUNpTGJQRkhhTnROR3I5RmdUZi90OGtvaGhJS1ZTcjdZU0NyYzhQWlQ5cGM9Cg==";
 
     fn make_pair(password: Option<String>) -> (String, String) {
         let kp = match password {
-            Some(pw) if !pw.is_empty() => KeyPair::generate_encrypted_keypair(Some(pw)).unwrap(),
-            _ => KeyPair::generate_encrypted_keypair(Some(String::new())).unwrap(),
+            Some(pw) if !pw.is_empty() => {
+                KeyPair::generate_encrypted_keypair(KeyAlgorithm::Ed25519, Some(pw)).unwrap()
+            }
+            _ => KeyPair::generate_encrypted_keypair(KeyAlgorithm::Ed25519, Some(String::new()))
+                .unwrap(),
         };
         let sk_text = kp.sk.to_box(None).unwrap().into_string();
         let pk_text = kp.pk.to_box().unwrap().into_string();
         (STANDARD.encode(sk_text), STANDARD.encode(pk_text))
+    }
+
+    #[test]
+    fn decrypts_empty_password_scrypt_encrypted_tauri_key() {
+        for pw in [None, Some("")] {
+            let sk = decode_secret_key(EMPTY_PW_ENCRYPTED_KEY, pw).unwrap();
+            let sig_box = minisign::sign(
+                None,
+                &sk,
+                Cursor::new(b"TAURI"),
+                Some("timestamp:1\tfile:test\tversion:0.9.0"),
+                Some("signature from tauri secret key"),
+            )
+            .unwrap();
+            assert!(!sig_box.into_string().is_empty());
+        }
+        assert!(decode_secret_key(EMPTY_PW_ENCRYPTED_KEY, Some("wrong")).is_err());
     }
 
     #[test]
