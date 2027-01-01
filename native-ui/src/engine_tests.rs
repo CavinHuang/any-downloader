@@ -799,6 +799,7 @@ fn export_import_json_and_v08_db_migration_with_rollback() {
             .unwrap();
         assert_eq!(exported, 2);
         drop(src_engine);
+        crate::migrate::wait_sqlite_closed(&src_db).await;
 
         // Export must never include Authorization/Cookie/secrets
         let raw = std::fs::read_to_string(&json_path).unwrap();
@@ -853,6 +854,7 @@ fn export_import_json_and_v08_db_migration_with_rollback() {
         old_req.filename = Some("old-preview.bin".into());
         prev_engine.create_paused_task(old_req).await.unwrap();
         drop(prev_engine);
+        crate::migrate::wait_sqlite_closed(&preview_db).await;
 
         let report = crate::migrate::migrate_sqlite_with_backup(&src_db, &preview_root)
             .await
@@ -875,6 +877,7 @@ fn export_import_json_and_v08_db_migration_with_rollback() {
         assert!(names.contains(&"a.bin".to_string()));
         assert!(names.contains(&"b.bin".to_string()));
         drop(after_mig);
+        crate::migrate::wait_sqlite_closed(&preview_db).await;
 
         // Rollback restores original preview DB
         crate::migrate::rollback_migration(&backup, &preview_root).unwrap();

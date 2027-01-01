@@ -1296,6 +1296,7 @@ impl MainView {
         if !queued {
             self.net.speed_busy = false;
             self.net.speed_cancel = None;
+            self.net.speed_err = Some("后台下载服务未就绪（请关闭已打开的旧窗口后重试）".into());
             self.notice = "后台任务繁忙，请稍后重试".into();
             self.sync_speed_popup(cx);
         }

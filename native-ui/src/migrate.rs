@@ -74,6 +74,25 @@ fn remove_sqlite_sidecars(db_path: &Path) {
     }
 }
 
+pub(crate) async fn wait_sqlite_closed(db_path: &Path) {
+    let wal = {
+        let mut s = db_path.as_os_str().to_os_string();
+        s.push("-wal");
+        PathBuf::from(s)
+    };
+    let shm = {
+        let mut s = db_path.as_os_str().to_os_string();
+        s.push("-shm");
+        PathBuf::from(s)
+    };
+    for _ in 0..100 {
+        if !wal.exists() && !shm.exists() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
 pub(crate) async fn export_tasks_json(engine: &Engine, path: &Path) -> Result<usize, String> {
     let tasks = engine
         .list_tasks(None)
@@ -196,6 +215,7 @@ pub(crate) async fn migrate_sqlite_with_backup(
             .map_err(|e| format!("读取源任务失败：{e}"))?
             .len();
         drop(staged);
+        wait_sqlite_closed(&staging_db).await;
         count
     };
 
@@ -223,6 +243,7 @@ pub(crate) async fn migrate_sqlite_with_backup(
         .map_err(|e| format!("迁移后统计任务失败：{e}"))?
         .len();
     drop(verify);
+    wait_sqlite_closed(&target_db).await;
     if got != migrated_tasks {
         return Err(format!(
             "迁移后任务数不一致（预期 {migrated_tasks}，实际 {got}）"
