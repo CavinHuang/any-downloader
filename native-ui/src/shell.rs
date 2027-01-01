@@ -142,6 +142,9 @@ struct MainView {
     detail: Option<usize>,
     dark: bool,
     query: String,
+    content_search_seq: u64,
+    content_search_busy: bool,
+    content_hits: std::collections::HashSet<String>,
     scroll: UniformListScrollHandle,
     input: Entity<InputState>,
     quick_link: Entity<InputState>,
@@ -287,7 +290,8 @@ impl MainView {
             Vec::new()
         };
 
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索任务名称或链接..."));
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索任务名称、链接或文章正文..."));
         let quick_link = cx.new(|cx| {
             InputState::new(window, cx).placeholder("粘贴 HTTP/HTTPS 链接，按回车立即下载")
         });
@@ -321,6 +325,7 @@ impl MainView {
             let next = input.read(cx).value().to_string();
             if this.query != next {
                 this.query = next;
+                this.trigger_content_search(cx);
                 this.refresh();
                 cx.notify();
             }
@@ -444,6 +449,9 @@ impl MainView {
             detail: None,
             dark: cfg.dark,
             query: String::new(),
+            content_search_seq: 0,
+            content_search_busy: false,
+            content_hits: std::collections::HashSet::new(),
             scroll: UniformListScrollHandle::new(),
             input,
             quick_link,
@@ -488,9 +496,13 @@ impl MainView {
                                 if !s.replies.is_empty() {
                                     s.drain_ui(w, cx);
                                 }
-                                if s.popups.has_progress() || tick.is_multiple_of(10) {
+                                if s.popups.has_progress()
+                                    || s.popups.power_countdown.is_some()
+                                    || tick.is_multiple_of(10)
+                                {
                                     s.poll(cx);
                                     s.sync_task_feedback(w, cx);
+                                    s.tick_power_countdown(cx);
                                 }
                                 if tick.is_multiple_of(2) {
                                     s.desktop_tick(w, cx);
@@ -498,6 +510,7 @@ impl MainView {
                             } else {
                                 s.poll(cx);
                                 s.sync_task_feedback(w, cx);
+                                s.tick_power_countdown(cx);
                                 s.drain_ui(w, cx);
                                 s.desktop_tick(w, cx);
                             }
@@ -543,6 +556,66 @@ impl MainView {
             || self.prefs.any_input_focused(window, cx)
     }
 
+    fn clear_content_search(&mut self) {
+        self.content_search_seq = self.content_search_seq.wrapping_add(1);
+        self.content_search_busy = false;
+        self.content_hits.clear();
+    }
+
+    fn trigger_content_search(&mut self, cx: &mut Context<Self>) {
+        self.content_search_seq = self.content_search_seq.wrapping_add(1);
+        self.content_hits.clear();
+        let q = self.query.trim().to_string();
+        if self.service.is_none() || q.is_empty() {
+            self.content_search_busy = false;
+            return;
+        }
+        self.content_search_busy = true;
+        let seq = self.content_search_seq;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(120))
+                .await;
+            let _ = this.update(cx, |s, _| {
+                if s.content_search_seq != seq {
+                    return;
+                }
+                let q_run = q.clone();
+                let queued = s.job(move |engine, ui| async move {
+                    let hits = engine.search_content(&q_run).await.unwrap_or_default();
+                    let set: std::collections::HashSet<String> =
+                        hits.into_iter().map(|(id, _)| id).collect();
+                    ui.post(move |s, _, _| {
+                        if s.content_search_seq != seq {
+                            return;
+                        }
+                        s.content_hits = set;
+                        s.content_search_busy = false;
+                        s.refresh_list(false);
+                    });
+                });
+                if !queued {
+                    s.content_search_busy = false;
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn reorder_demo_queue(&mut self, src_idx: usize, dst_idx: usize) {
+        if src_idx == dst_idx || src_idx >= self.tasks.len() || dst_idx >= self.tasks.len() {
+            return;
+        }
+        if self.tasks[src_idx].status != 2 || self.tasks[dst_idx].status != 2 {
+            return;
+        }
+        let item = self.tasks.remove(src_idx);
+        self.tasks.insert(dst_idx, item);
+        self.detail = None;
+        self.refresh_list(false);
+        self.notice = "演示模式：已调整排队顺序".into();
+    }
+
     fn refresh(&mut self) {
         self.refresh_list(true);
     }
@@ -560,11 +633,10 @@ impl MainView {
             .tasks
             .iter()
             .enumerate()
-            .filter(|(_, item)| {
+            .filter(|(idx, item)| {
+                let rec_id = self.records.get(*idx).map(|r| r.id.as_str());
                 (self.filter == 0 || item.status == self.filter)
-                    && (q.is_empty()
-                        || item.name.to_lowercase().contains(&q)
-                        || item.url.to_lowercase().contains(&q))
+                    && task_matches_query(&item.name, &item.url, rec_id, &q, &self.content_hits)
             })
             .map(|(i, _)| i)
             .collect();
@@ -578,6 +650,29 @@ impl MainView {
                     .cmp(&self.tasks[a].percent)
                     .then_with(|| a.cmp(&b))
             }),
+            0 if self.service.is_some() => {
+                let slots: Vec<usize> = self
+                    .matched
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(pos, &idx)| (self.tasks[idx].status == 2).then_some(pos))
+                    .collect();
+                if slots.len() > 1 {
+                    let mut q_indices: Vec<usize> =
+                        slots.iter().map(|&pos| self.matched[pos]).collect();
+                    q_indices.sort_by_key(|&idx| {
+                        let rec = self.records.get(idx);
+                        (
+                            std::cmp::Reverse(rec.map_or(0, |r| r.priority)),
+                            rec.map_or(i64::MAX, |r| r.queue_order),
+                            idx,
+                        )
+                    });
+                    for (pos, idx) in slots.into_iter().zip(q_indices) {
+                        self.matched[pos] = idx;
+                    }
+                }
+            }
             _ => {}
         }
         if !self.selected.is_empty() {
@@ -667,15 +762,21 @@ impl MainView {
     }
 
     fn poll(&mut self, cx: &mut Context<Self>) {
-        let (changed, notice, created, started) = {
+        let (changed, notice, created, started, completed) = {
             let Some(service) = &self.service else {
                 return;
             };
             let (changed, notice, created) = service.drain();
             let started = service.drain_started();
-            (changed, notice, created, started)
+            let completed = service.drain_completed();
+            (changed, notice, created, started, completed)
         };
-        if changed.is_empty() && notice.is_none() && created.is_none() && started.is_empty() {
+        if changed.is_empty()
+            && notice.is_none()
+            && created.is_none()
+            && started.is_empty()
+            && completed.is_empty()
+        {
             return;
         }
         let mut need_refresh = false;
@@ -689,9 +790,12 @@ impl MainView {
             };
             if let Some(&idx) = self.index.get(&rec.id) {
                 let prev = &self.tasks[idx];
+                let prev_rec = &self.records[idx];
                 if prev.status != item.status
                     || prev.name != item.name
                     || prev.url != item.url
+                    || prev_rec.queue_order != rec.queue_order
+                    || prev_rec.priority != rec.priority
                     || (self.sort == 2 && prev.percent != item.percent)
                 {
                     need_refresh = true;
@@ -729,6 +833,9 @@ impl MainView {
             }
         } else if had_changes && self.popups.has_progress() {
             self.sync_progress_popup(cx);
+        }
+        for done_id in completed {
+            self.handle_completed_task(&done_id, cx);
         }
         if let Some(msg) = notice {
             self.notice = msg;
@@ -824,6 +931,21 @@ impl MainView {
         self.save_setting_kv("gpui_dark", if dark { "on" } else { "off" }.to_string());
         cx.notify();
     }
+}
+
+pub(crate) fn task_matches_query(
+    name: &str,
+    url: &str,
+    id: Option<&str>,
+    query_lower: &str,
+    content_hits: &std::collections::HashSet<String>,
+) -> bool {
+    if query_lower.is_empty() {
+        return true;
+    }
+    name.to_lowercase().contains(query_lower)
+        || url.to_lowercase().contains(query_lower)
+        || id.is_some_and(|tid| content_hits.contains(tid))
 }
 
 fn is_warning_notice(msg: &str) -> bool {
@@ -1193,6 +1315,7 @@ impl Render for MainView {
             .child(SidebarGroup::new("工具与设置").child(tool_menu))
             .footer(side_footer);
 
+        let power_banner = self.popups.power_countdown;
         let has_notice = !notice.is_empty();
         let warn_notice = has_notice && is_warning_notice(&notice);
         let warn_banner_text = warn_notice.then(|| notice.clone());
@@ -1303,6 +1426,32 @@ impl Render for MainView {
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
+                            .when_some(power_banner, |el, pc| {
+                                el.child(
+                                    div()
+                                        .px_3()
+                                        .pt_2()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .flex_shrink_0()
+                                        .child(div().flex_1().min_w_0().child(Alert::warning(
+                                            "main-power-alert",
+                                            format!(
+                                                "全部下载已完成，将在 {} 秒后{}",
+                                                pc.remaining_secs,
+                                                pc.action.label()
+                                            ),
+                                        )))
+                                        .child(btn(
+                                            "main-power-abort",
+                                            "立即取消",
+                                            false,
+                                            cx,
+                                            |s, _, cx| s.cancel_power_countdown(cx),
+                                        )),
+                                )
+                            })
                             .when_some(warn_banner_text, |el, msg| {
                                 el.child(
                                     div()

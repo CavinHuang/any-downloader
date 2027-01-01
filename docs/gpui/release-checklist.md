@@ -39,7 +39,7 @@
 | `commands::queue_status` | `已实现` | `service.rs` 引擎队列调度与状态栏统计 |
 | `commands::start_queue` | `已实现` | `service.rs` 后台自动调度与任务控制 |
 | `commands::pause_queue` | `已实现` | `service.rs` 退出时协作暂停 `pause_all`；GUI 批量暂停 |
-| `commands::reorder_queue` | `已实现` | `ops.rs` 排队任务置顶/上移/下移/置底（拖拽排序延期） |
+| `commands::reorder_queue` | `已实现` | `ops.rs` + `list.rs` 原生 GPUI 拖拽排队行排序（含 `GripVertical` 把手与投放指示线）+ 置顶/上移/下移/置底；经逆序 `reorder_queue(id, "top")` 绕开 `dl-engine` `"up"`/`"down"` 交换分支已有 Bug（未改 `crates/dl-*`） |
 | `commands::set_max_concurrent` | `已实现` | `prefs.rs` 设置页持久化并实时生效 |
 | `commands::default_download_dir` | `已实现` | `service.rs` 隔离默认目录 + `desktop.rs` 原生目录选择 |
 | `commands::export_tasks` | `已实现` | `migrate.rs` + `prefs.rs` 高级页（不含 Cookie/令牌/请求头） |
@@ -53,9 +53,9 @@
 | `progress::progress_targets` | `已实现` | `popups.rs` `ProgressTargets` 多任务切换标签与终态保持 |
 | `progress::progress_snapshot` | `已实现` | `service.rs` 合并快照与实时速度/字节统计 |
 | `progress::set_progress_rate` | `已实现` | `ops.rs` 下载中单任务实时限速 + `prefs.rs` 全局限速（`KB/s`） |
-| `progress::set_progress_completion` | `部分实现` | `popups.rs` 已支持 `无操作` / `打开目录` / `自动关闭`；关机/休眠等电源动作暂未迁移 |
-| `completed::completed_files` | `已实现` | `flows.rs` 完成页与列表完成筛选 |
-| `completed::dismiss_completed` | `延期/精简` | 合并为主窗导航返回，无独立浮窗关闭队列 |
+| `progress::set_progress_completion` | `已实现` | `popups.rs` + `desktop.rs` + `prefs.rs` 已支持 `无操作` / `打开目录` / `自动关闭` / `休眠电脑` / `关闭电脑`（休眠/关机仅在所有未完成任务结束后触发，附 30 秒可取消倒计时与 `ANYTHING_GPUI_DRY_RUN_POWER` 测试安全阀） |
+| `completed::completed_files` | `已实现` | `completed_popup.rs` 独立完成浮窗 + 主窗完成筛选 |
+| `completed::dismiss_completed` | `已实现` | `completed_popup.rs` 独立完成浮窗（`540×292`，多文件切换胶囊、`复制路径`、`定位文件`、`忽略此项`、`全部关闭`、`Esc` 与删除任务联动关闭） |
 
 ### 1.4 URL 探测、媒体/站点解析、镜像与页面嗅探（6 项）
 
@@ -66,7 +66,7 @@
 | `commands::inspect_site_url` | `已实现` | `capture.rs` `站点解析` 复用 `dl_engine::site_adapt::inspect_site_url`（支持 HF/GitHub Releases/ModelScope/Bilibili 合集，自动带校验和/镜像与 `Pagination` 分页） |
 | `commands::probe_site_mirrors` | `已实现` | `net.rs` 第 4 张卡片按需并发测速并按快到慢排序（GitHub / Hugging Face 镜像延迟） |
 | `commands::sniff_page_url` | `已实现` | `capture.rs` 真实网页嗅探（中文化类型/来源、携带 Referer） |
-| `commands::search_content` | `延期/精简` | 主窗搜索当前仅过滤任务名称与链接；内容全文检索延期 |
+| `commands::search_content` | `已实现` | `shell.rs` + `list.rs` 120 ms 防抖异步调用 `engine.search_content` 检索文章正文，命中项展示紫色 `正文命中` 标签与统计文案 |
 
 ### 1.5 浏览器下载确认、扩展管理与桥接通信（11 项）
 
@@ -93,7 +93,7 @@
 | `commands::get_system_proxy` | `已实现` | `net.rs` 诊断页展示脱敏系统代理状态 |
 | `commands::detect_network_ip` | `已实现` | `net.rs` 手动触发出口/直连/DNS/IPv6 与多源风险评估 |
 | `commands::test_service` | `已实现` | `net.rs` 12 项服务单项/批量检测（国内固定直连） |
-| `commands::run_speed_test` | `已实现` | `net.rs` 手动触发多线程带宽测速与实时速率反馈 |
+| `commands::run_speed_test` | `已实现` | `speed_popup.rs` + `net.rs` 独立网速测试窗口（`620×540`，节点分段标签、实时 `MB/s` + `Mbps` 主读数、平滑 `AreaChart` 带宽曲线与 6 项指标） |
 | `commands::cancel_speed_test` | `已实现` | `net.rs` `CancellationToken` 取消 + `Drop` 自动清理 |
 | `commands::remote_status` | `已实现` | `remote.rs` 复用 `dl-remote` 展示运行态、端口、8 位 hex 配对令牌、局域网地址及 SVG 二维码（设置 → 高级） |
 | `commands::set_remote_enabled` | `已实现` | `remote.rs` 默认关闭，按需启停、持久化 `remote_enabled`/`remote_port`/`remote_token`，支持重置令牌并随 `Drop` 关闭 |
@@ -184,5 +184,5 @@ $env:ANYTHING_GPUI_ROOT = "$env:LOCALAPPDATA\Anything-GPUI-Preview"
 1. **跨平台原生验收**：三平台 `GPUI Preview CI`（[`#52989293996`](https://github.com/CavinHuang/any-downloader/actions/runs/52989293996)，提交 `982d4dd`）已在 `windows-latest`、`macos-latest`（arm64）与 `ubuntu-22.04`（x64）全部通过 `fmt`、`clippy -D warnings`、`test --release --locked`（各 `53/53`）、`build --release --locked` 及便携包上传（`anything-gpui-windows-x64`、`anything-gpui-macos-arm64`、`anything-gpui-linux-x64`）；macOS arm64 与 Linux x64（X11/Wayland）的实机 GUI 窗口、文件对话框、自启动、通知与中文 IME 交互验收仍待实机执行。
 2. **多 DPI / 输入法 / 真实交互全覆盖**：本机仅验证 125% DPI（含 `860×540`、`1080×720`、`1440×900`、`1350×900`）与 `WM_CHAR` 中文过滤；100%/150%/200% 缩放、跨屏移动与微软拼音 IME 候选窗需人工复核。
 3. **同口径性能决策（C02，已完成隔离对比）**：已通过 `ANYTHING_DL_ISOLATED=1` 完成 Windows 11 / 125% DPI 下 Tauri `dl-app.exe` 与 GPUI 真实 0 / 100 / 10,000 SQLite 同口径整棵进程树对比及 GPUI `10,000/32` 60 s × 3 轮长跑（详见 [性能基准报告](perf-benchmark.md)）。可选补测项仅余硬件级 ETW/PresentMon GPU 呈现时间戳、Input-to-Photon 延迟及跨平台实机性能。
-4. **签名与安装器渠道（D08）**：隔离版 Windows NSIS 预览安装器脚本（`scripts/gpui-installer.nsi`）已集成至 `scripts/package-gpui.ps1` 并完成本地 NSIS v3.13 编译与元数据校验（未运行安装器；CI `windows-latest` runner 未预装 `makensis.exe`，目前仅产出便携 zip）；正式 DMG/AppImage、代码签名/公证以及生产 minisign 私钥发布链路仍需在切换正式渠道前单独配置。
-5. **精简/延期项决策**：产品需确认关机/休眠电源动作、拖拽排序、独立完成浮窗与全文内容检索是否纳入 v0.9.0 首发或顺延至 v0.9.x。
+4. **签名与安装器渠道（D08）**：隔离版 Windows NSIS 预览安装器脚本（`scripts/gpui-installer.nsi`）已集成至 `scripts/package-gpui.ps1` 与 `.github/workflows/gpui-ci.yml`（Windows CI 自动 `choco install nsis` 并以 `-RequireInstaller` 产出 `*-setup.exe`，本机 NSIS v3.13 已编译校验且未执行安装器）；正式 DMG/AppImage、代码签名/公证以及生产 minisign 私钥发布链路仍需在切换正式渠道前单独配置。
+5. **延期项已全部纳入（待最终发布决策）**：关机/休眠电源动作、拖拽队列排序、独立完成浮窗、全文正文检索以及独立网速测试窗口均已在本轮完成实现与验证；仅余何时创建 PR 合并 `main` 与正式切换渠道的产品决策。

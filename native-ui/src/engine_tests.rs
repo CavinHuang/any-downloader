@@ -1118,3 +1118,169 @@ fn remote_server_enforces_token_and_enqueues_task() {
     });
     data_server.stop();
 }
+
+#[test]
+fn drag_reorder_and_bottom_persist_queue_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let engine = Engine::open(&temp.path().join("queue.sqlite"))
+            .await
+            .unwrap();
+        let dir = temp.path().join("dl");
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_s = dir.to_string_lossy().into_owned();
+
+        let mut ids = Vec::new();
+        for name in ["q1.bin", "q2.bin", "q3.bin"] {
+            let task = engine
+                .create_paused_task(dl_model::CreateTask {
+                    url: format!("https://example.invalid/{name}"),
+                    kind: None,
+                    dir: Some(dir_s.clone()),
+                    filename: Some(name.into()),
+                    priority: None,
+                    headers: None,
+                    checksum: None,
+                    mirrors: None,
+                    postprocess: None,
+                    proxy: None,
+                    format: None,
+                })
+                .await
+                .unwrap();
+            engine.move_to_queue(&task.id).await.unwrap();
+            ids.push(task.id);
+        }
+
+        let initial: Vec<String> = engine
+            .list_tasks(Some(dl_model::TaskStatus::Queued))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(initial.len(), 3);
+
+        // Move last item to top via compute_reordered_ids + apply_order_via_top
+        let target_top = crate::ops::compute_reordered_ids(&initial, &initial[2], &initial[0]);
+        assert_eq!(
+            target_top,
+            vec![initial[2].clone(), initial[0].clone(), initial[1].clone()]
+        );
+        crate::ops::apply_order_via_top(&engine, &target_top)
+            .await
+            .unwrap();
+        let after_top: Vec<String> = engine
+            .list_tasks(Some(dl_model::TaskStatus::Queued))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(after_top, target_top);
+
+        // Move top item to bottom via compute_reordered_dir + apply_order_via_top
+        let target_bot = crate::ops::compute_reordered_dir(&after_top, &after_top[0], "bottom");
+        assert_eq!(target_bot[2], after_top[0]);
+        crate::ops::apply_order_via_top(&engine, &target_bot)
+            .await
+            .unwrap();
+        let after_bot: Vec<String> = engine
+            .list_tasks(Some(dl_model::TaskStatus::Queued))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(after_bot, target_bot);
+        let _ = engine.pause_all().await;
+    });
+}
+
+#[test]
+fn content_task_full_text_search_matches_body() {
+    let temp = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let engine = Engine::open(&temp.path().join("content.sqlite"))
+            .await
+            .unwrap();
+        let dir = temp.path().join("articles");
+        std::fs::create_dir_all(&dir).unwrap();
+        let task = engine
+            .create_content_task(dl_model::CreateContentTask {
+                filename: "saved-note.md".into(),
+                mime: Some("text/markdown".into()),
+                content: "这是正文专属检索口令：nebula-gpui-marker-9042。".into(),
+                dir: Some(dir.to_string_lossy().into_owned()),
+                source_url: Some("https://example.invalid/post-1".into()),
+            })
+            .await
+            .unwrap();
+        let hits = engine
+            .search_content("nebula-gpui-marker-9042")
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, task.id);
+
+        let hit_ids: std::collections::HashSet<String> =
+            hits.into_iter().map(|(id, _)| id).collect();
+        assert!(crate::task_matches_query(
+            "saved-note.md",
+            "https://example.invalid/post-1",
+            Some(&task.id),
+            "nebula-gpui-marker-9042",
+            &hit_ids
+        ));
+        assert!(!crate::task_matches_query(
+            "other.zip",
+            "https://example.invalid/other.zip",
+            Some("other-id"),
+            "nebula-gpui-marker-9042",
+            &hit_ids
+        ));
+    });
+}
+
+#[test]
+fn power_action_guard_blocks_while_unfinished_tasks_remain() {
+    let mk = |id: &str, status: usize| Record {
+        id: id.into(),
+        name: "t.bin".into(),
+        url: "https://example.invalid/t.bin".into(),
+        dir: String::new(),
+        percent: 0,
+        status,
+        phase: String::new(),
+        downloaded: 0,
+        total: None,
+        bps: 0,
+        priority: 0,
+        queue_order: 0,
+        error: String::new(),
+        segments: Vec::new(),
+    };
+    let done = mk("done", 4);
+    assert!(crate::popups::should_trigger_power_action(
+        std::slice::from_ref(&done),
+        "done"
+    ));
+    assert!(!crate::popups::should_trigger_power_action(
+        &[done.clone(), mk("run", 1)],
+        "done"
+    ));
+    assert!(!crate::popups::should_trigger_power_action(
+        &[done.clone(), mk("q", 2)],
+        "done"
+    ));
+    assert!(!crate::popups::should_trigger_power_action(
+        &[done.clone(), mk("p", 3)],
+        "done"
+    ));
+    assert!(crate::popups::should_trigger_power_action(
+        &[done, mk("fail", 5), mk("cancel", 6), mk("old", 4)],
+        "done"
+    ));
+}

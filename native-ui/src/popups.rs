@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_TRACKED_PROGRESS: usize = 32;
@@ -11,6 +11,8 @@ pub(crate) enum DoneAction {
     None,
     OpenFolder,
     AutoClose,
+    Sleep,
+    Shutdown,
 }
 
 impl DoneAction {
@@ -18,7 +20,9 @@ impl DoneAction {
         match self {
             Self::None => Self::OpenFolder,
             Self::OpenFolder => Self::AutoClose,
-            Self::AutoClose => Self::None,
+            Self::AutoClose => Self::Sleep,
+            Self::Sleep => Self::Shutdown,
+            Self::Shutdown => Self::None,
         }
     }
 
@@ -27,8 +31,51 @@ impl DoneAction {
             Self::None => "完成后：无操作",
             Self::OpenFolder => "完成后：打开目录",
             Self::AutoClose => "完成后：自动关闭",
+            Self::Sleep => "完成后：休眠电脑",
+            Self::Shutdown => "完成后：关闭电脑",
         }
     }
+
+    pub(crate) fn as_setting(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::OpenFolder => "open_folder",
+            Self::AutoClose => "auto_close",
+            Self::Sleep => "sleep",
+            Self::Shutdown => "shutdown",
+        }
+    }
+
+    pub(crate) fn from_setting(raw: Option<&str>) -> Self {
+        match raw.map(str::trim) {
+            Some("open_folder") => Self::OpenFolder,
+            Some("auto_close") => Self::AutoClose,
+            Some("sleep") => Self::Sleep,
+            Some("shutdown") => Self::Shutdown,
+            _ => Self::None,
+        }
+    }
+
+    pub(crate) fn power_action(self) -> Option<desktop::PowerAction> {
+        match self {
+            Self::Sleep => Some(desktop::PowerAction::Sleep),
+            Self::Shutdown => Some(desktop::PowerAction::Shutdown),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn should_trigger_power_action(records: &[Record], done_id: &str) -> bool {
+    !records
+        .iter()
+        .any(|r| r.id != done_id && matches!(r.status, 1..=3))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PowerCountdown {
+    pub(crate) action: desktop::PowerAction,
+    pub(crate) remaining_secs: u8,
+    pub(crate) sub_ticks: u8,
 }
 
 pub(crate) fn build_speed_series(samples: &[u64]) -> Vec<(SharedString, f64)> {
@@ -141,18 +188,26 @@ impl ProgressTargets {
     }
 }
 
-struct PopupHandle<V> {
-    window: AnyWindowHandle,
-    view: Entity<V>,
+pub(super) struct PopupHandle<V> {
+    pub(super) window: AnyWindowHandle,
+    pub(super) view: Entity<V>,
 }
 
 pub(super) struct State {
-    main_window: Option<AnyWindowHandle>,
+    pub(super) main_window: Option<AnyWindowHandle>,
     pub(super) auto_progress: bool,
+    pub(super) auto_completed: bool,
+    pub(super) done_action: DoneAction,
+    pub(super) power_countdown: Option<PowerCountdown>,
     confirm: Option<PopupHandle<ConfirmPopup>>,
     confirm_opening: bool,
     progress: Option<PopupHandle<ProgressPopup>>,
     progress_opening: bool,
+    pub(super) completed_queue: completed_popup::CompletedQueue,
+    pub(super) completed: Option<PopupHandle<completed_popup::CompletedPopup>>,
+    pub(super) completed_opening: bool,
+    pub(super) speed: Option<PopupHandle<speed_popup::SpeedTestPopup>>,
+    pub(super) speed_opening: bool,
     pub(super) targets: ProgressTargets,
 }
 
@@ -161,10 +216,18 @@ impl State {
         Self {
             main_window: Some(main_window),
             auto_progress: true,
+            auto_completed: true,
+            done_action: DoneAction::None,
+            power_countdown: None,
             confirm: None,
             confirm_opening: false,
             progress: None,
             progress_opening: false,
+            completed_queue: completed_popup::CompletedQueue::default(),
+            completed: None,
+            completed_opening: false,
+            speed: None,
+            speed_opening: false,
             targets: ProgressTargets::default(),
         }
     }
@@ -191,6 +254,26 @@ impl State {
                 sync_titlebar_theme(w, dark);
                 view.update(cx, |v, cx| {
                     v.dark = dark;
+                    cx.notify();
+                });
+            });
+        }
+        if let Some(h) = &self.completed {
+            let view = h.view.clone();
+            let _ = h.window.update(cx, |_, w, cx| {
+                sync_titlebar_theme(w, dark);
+                view.update(cx, |v, cx| {
+                    v.set_dark(dark);
+                    cx.notify();
+                });
+            });
+        }
+        if let Some(h) = &self.speed {
+            let view = h.view.clone();
+            let _ = h.window.update(cx, |_, w, cx| {
+                sync_titlebar_theme(w, dark);
+                view.update(cx, |v, cx| {
+                    v.set_dark(dark);
                     cx.notify();
                 });
             });
@@ -858,16 +941,19 @@ pub(super) struct ProgressPopup {
     last_title: String,
     speed_history: HashMap<String, VecDeque<u64>>,
     done_action: DoneAction,
-    done_handled: HashSet<String>,
+    power_countdown: Option<PowerCountdown>,
 }
 
 impl ProgressPopup {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         main_window: AnyWindowHandle,
         main_view: WeakEntity<MainView>,
         dark: bool,
         targets: ProgressTargets,
         records: HashMap<String, Record>,
+        done_action: DoneAction,
+        power_countdown: Option<PowerCountdown>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -931,8 +1017,8 @@ impl ProgressPopup {
             rate_status: String::new(),
             last_title: String::new(),
             speed_history,
-            done_action: DoneAction::None,
-            done_handled: HashSet::new(),
+            done_action,
+            power_countdown,
         };
         popup.refresh_title(w);
         popup
@@ -967,6 +1053,8 @@ impl ProgressPopup {
         &mut self,
         targets: ProgressTargets,
         records: HashMap<String, Record>,
+        done_action: DoneAction,
+        power_countdown: Option<PowerCountdown>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -982,25 +1070,10 @@ impl ProgressPopup {
                 hist.push_back(rec.bps);
             }
         }
-        let mut auto_open_dir: Option<String> = None;
-        let mut auto_close = false;
-        if let Some(sel) = targets.selected.as_deref()
-            && let Some(rec) = records.get(sel)
-            && rec.status == 4
-            && self.done_handled.insert(rec.id.clone())
-        {
-            match self.done_action {
-                DoneAction::OpenFolder if !rec.dir.trim().is_empty() => {
-                    auto_open_dir = Some(rec.dir.clone());
-                }
-                DoneAction::AutoClose => {
-                    auto_close = true;
-                }
-                _ => {}
-            }
-        }
         self.targets = targets;
         self.records = records;
+        self.done_action = done_action;
+        self.power_countdown = power_countdown;
         if let Some(rec) = self.selected_record()
             && matches!(rec.status, 4..=6)
             && self.tab != 0
@@ -1008,17 +1081,6 @@ impl ProgressPopup {
             self.tab = 0;
         }
         self.refresh_title(w);
-        if let Some(dir) = auto_open_dir {
-            let _ = self.main_view.update(cx, |main, _| {
-                main.job(move |_eng, _ui| async move {
-                    let _ = tokio::task::spawn_blocking(move || open::that(&dir)).await;
-                });
-            });
-        }
-        if auto_close {
-            self.close_popup(w, cx);
-            return;
-        }
         cx.notify();
     }
 
@@ -1211,6 +1273,39 @@ impl Render for ProgressPopup {
             .p_4()
             .pb_6()
             .gap_3();
+
+        if let Some(pc) = self.power_countdown {
+            let v_abort = view.clone();
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Alert::warning(
+                        "pp-power-countdown",
+                        format!(
+                            "全部下载已完成，将在 {} 秒后{}",
+                            pc.remaining_secs,
+                            pc.action.label()
+                        ),
+                    )))
+                    .child(popup_btn(
+                        "pp-power-abort",
+                        "立即取消",
+                        false,
+                        false,
+                        move |_, cx| {
+                            v_abort.update(cx, |s, cx| {
+                                s.power_countdown = None;
+                                let _ = s.main_view.update(cx, |main, cx| {
+                                    main.cancel_power_countdown(cx);
+                                });
+                                cx.notify();
+                            });
+                        },
+                    )),
+            );
+        }
 
         if let Some(rec) = &rec_opt {
             if self.tab == 0 {
@@ -1546,7 +1641,21 @@ impl Render for ProgressPopup {
                 false,
                 move |_, cx| {
                     v_done.update(cx, |s, cx| {
-                        s.done_action = s.done_action.next();
+                        let next = s.done_action.next();
+                        s.done_action = next;
+                        let _ = s.main_view.update(cx, |main, cx| {
+                            main.popups.done_action = next;
+                            if next.power_action().is_some() {
+                                main.notice = format!(
+                                    "已设置{}（仅在所有任务结束后触发，含 30 秒倒计时）",
+                                    next.label()
+                                );
+                            }
+                            if next != DoneAction::AutoClose {
+                                main.save_setting_kv("after_done", next.as_setting().to_string());
+                            }
+                            cx.notify();
+                        });
                         cx.notify();
                     });
                 },
@@ -1885,15 +1994,157 @@ impl MainView {
         }
         let targets = self.popups.targets.clone();
         let records = self.tracked_records_snapshot();
+        let done_action = self.popups.done_action;
+        let power_countdown = self.popups.power_countdown;
         let view = h.view.clone();
         let alive = h
             .window
             .update(cx, |_, w, cx| {
-                view.update(cx, |v, cx| v.sync_state(targets, records, w, cx));
+                view.update(cx, |v, cx| {
+                    v.sync_state(targets, records, done_action, power_countdown, w, cx)
+                });
             })
             .is_ok();
         if !alive {
             self.popups.progress = None;
+        }
+    }
+
+    pub(super) fn handle_completed_task(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(&idx) = self.index.get(id) else {
+            return;
+        };
+        let Some(rec) = self.records.get(idx).cloned() else {
+            return;
+        };
+        let action = self.popups.done_action;
+        match action {
+            DoneAction::AutoClose => {
+                if let Some(h) = self.popups.progress.take() {
+                    self.popups.progress_opening = false;
+                    let _ = h.window.update(cx, |_, w, _| w.remove_window());
+                }
+            }
+            DoneAction::OpenFolder => {
+                if !rec.dir.trim().is_empty() {
+                    let dir = rec.dir.clone();
+                    let name = rec.name.clone();
+                    let _ = self.job(move |_eng, _ui| async move {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            desktop::reveal_path_blocking(&dir, Some(&name))
+                        })
+                        .await;
+                    });
+                }
+            }
+            DoneAction::Sleep | DoneAction::Shutdown => {
+                if let Some(power) = action.power_action()
+                    && should_trigger_power_action(&self.records, id)
+                {
+                    let done_id = id.to_string();
+                    let _ = self.job(move |engine, ui| async move {
+                        let unfinished = [
+                            dl_model::TaskStatus::Queued,
+                            dl_model::TaskStatus::Probing,
+                            dl_model::TaskStatus::Downloading,
+                            dl_model::TaskStatus::Paused,
+                            dl_model::TaskStatus::WaitingRetry,
+                            dl_model::TaskStatus::Merging,
+                            dl_model::TaskStatus::Verifying,
+                            dl_model::TaskStatus::Decrypting,
+                        ];
+                        let mut busy = false;
+                        for st in unfinished {
+                            if let Ok(list) = engine.list_tasks(Some(st)).await
+                                && list.iter().any(|t| t.id != done_id)
+                            {
+                                busy = true;
+                                break;
+                            }
+                        }
+                        if !busy {
+                            ui.post(move |s, _w, cx| {
+                                if s.popups.done_action.power_action() == Some(power)
+                                    && should_trigger_power_action(&s.records, &done_id)
+                                {
+                                    s.popups.power_countdown = Some(PowerCountdown {
+                                        action: power,
+                                        remaining_secs: 30,
+                                        sub_ticks: 0,
+                                    });
+                                    s.notice = format!(
+                                        "全部下载已完成，将在 30 秒后{}（可随时取消）",
+                                        power.label()
+                                    );
+                                    s.sync_progress_popup(cx);
+                                }
+                            });
+                        }
+                    });
+                }
+            }
+            DoneAction::None => {}
+        }
+        if action != DoneAction::AutoClose && self.popups.auto_completed {
+            self.popups
+                .completed_queue
+                .push(completed_popup::CompletedFile::from_record(&rec), true);
+            self.open_or_sync_completed_popup(cx, true);
+        }
+    }
+
+    pub(super) fn cancel_power_countdown(&mut self, cx: &mut Context<Self>) {
+        if self.popups.power_countdown.take().is_some() {
+            self.notice = "已取消自动关机/休眠倒计时".into();
+            self.sync_progress_popup(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn tick_power_countdown(&mut self, cx: &mut Context<Self>) {
+        let Some(mut pc) = self.popups.power_countdown else {
+            return;
+        };
+        if self.records.iter().any(|r| r.status == 1) {
+            self.popups.power_countdown = None;
+            self.notice = "检测到新任务运行，已自动取消关机/休眠倒计时".into();
+            self.sync_progress_popup(cx);
+            cx.notify();
+            return;
+        }
+        pc.sub_ticks = pc.sub_ticks.saturating_add(1);
+        if pc.sub_ticks < 10 {
+            self.popups.power_countdown = Some(pc);
+            return;
+        }
+        pc.sub_ticks = 0;
+        if pc.remaining_secs > 1 {
+            pc.remaining_secs -= 1;
+            self.popups.power_countdown = Some(pc);
+            self.sync_progress_popup(cx);
+            cx.notify();
+        } else {
+            let action = pc.action;
+            self.popups.power_countdown = None;
+            self.sync_progress_popup(cx);
+            let _ = self.job(move |_eng, ui| async move {
+                let res =
+                    tokio::task::spawn_blocking(move || desktop::execute_power_action(action))
+                        .await
+                        .unwrap_or_else(|_| Err("执行电源动作任务异常".into()));
+                ui.post(move |s, _w, cx| {
+                    match res {
+                        Ok(()) => {
+                            s.notice = format!("已触发{}指令", action.label());
+                        }
+                        Err(err) => {
+                            s.notice = err;
+                        }
+                    }
+                    cx.notify();
+                });
+            });
+            cx.notify();
         }
     }
 
@@ -1907,6 +2158,8 @@ impl MainView {
         if let Some(h) = &self.popups.progress {
             let targets = self.popups.targets.clone();
             let records = self.tracked_records_snapshot();
+            let done_action = self.popups.done_action;
+            let power_countdown = self.popups.power_countdown;
             let view = h.view.clone();
             let alive = h
                 .window
@@ -1914,7 +2167,9 @@ impl MainView {
                     if raise {
                         desktop::show_window_raw(w);
                     }
-                    view.update(cx, |v, cx| v.sync_state(targets, records, w, cx));
+                    view.update(cx, |v, cx| {
+                        v.sync_state(targets, records, done_action, power_countdown, w, cx)
+                    });
                 })
                 .is_ok();
             if alive {
@@ -1930,6 +2185,8 @@ impl MainView {
         let dark = self.dark;
         let targets = self.popups.targets.clone();
         let records = self.tracked_records_snapshot();
+        let done_action = self.popups.done_action;
+        let power_countdown = self.popups.power_countdown;
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(None, size(px(640.0), px(590.0)), cx)),
             window_min_size: Some(size(px(500.0), px(430.0))),
@@ -1945,6 +2202,8 @@ impl MainView {
                     dark,
                     targets.clone(),
                     records.clone(),
+                    done_action,
+                    power_countdown,
                     w,
                     cx,
                 )
@@ -1989,7 +2248,20 @@ mod tests {
     fn done_action_cycles_cleanly() {
         assert_eq!(DoneAction::None.next(), DoneAction::OpenFolder);
         assert_eq!(DoneAction::OpenFolder.next(), DoneAction::AutoClose);
-        assert_eq!(DoneAction::AutoClose.next(), DoneAction::None);
+        assert_eq!(DoneAction::AutoClose.next(), DoneAction::Sleep);
+        assert_eq!(DoneAction::Sleep.next(), DoneAction::Shutdown);
+        assert_eq!(DoneAction::Shutdown.next(), DoneAction::None);
+        assert_eq!(DoneAction::from_setting(Some("sleep")), DoneAction::Sleep);
+        assert_eq!(
+            DoneAction::from_setting(Some("shutdown")),
+            DoneAction::Shutdown
+        );
+        assert_eq!(DoneAction::from_setting(None), DoneAction::None);
+        assert_eq!(
+            DoneAction::Sleep.power_action(),
+            Some(super::desktop::PowerAction::Sleep)
+        );
+        assert_eq!(DoneAction::OpenFolder.power_action(), None);
     }
 
     #[test]

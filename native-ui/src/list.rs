@@ -1,6 +1,41 @@
 use super::*;
 
-fn file_tag(name: &str) -> &'static str {
+#[derive(Clone)]
+struct DragQueuedTask {
+    id: Option<String>,
+    idx: usize,
+    name: String,
+}
+
+struct DragTaskBadge {
+    name: String,
+}
+
+impl Render for DragTaskBadge {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_1()
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().popover)
+            .border_1()
+            .border_color(cx.theme().primary)
+            .shadow_md()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_xs()
+            .text_color(cx.theme().foreground)
+            .child(
+                Icon::new(LucideIcon::GripVertical)
+                    .small()
+                    .text_color(cx.theme().primary),
+            )
+            .child(div().max_w(px(220.0)).truncate().child(self.name.clone()))
+    }
+}
+
+pub(super) fn file_tag(name: &str) -> &'static str {
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
         "iso" | "img" | "dmg" => "镜像",
@@ -69,12 +104,17 @@ impl MainView {
         } else {
             format!("下载列表 · {filter_name}")
         };
-        let summary = format!(
+        let mut summary = format!(
             "显示 {} / 共 {} 项 · 已选 {} 项",
             self.matched.len(),
             self.tasks.len(),
             self.selected.len()
         );
+        if !self.query.trim().is_empty() && !self.content_hits.is_empty() {
+            summary.push_str(&format!(" · 正文命中 {} 项", self.content_hits.len()));
+        } else if self.filter == 2 && self.sort == 0 && !self.matched.is_empty() {
+            summary.push_str(" · 可拖拽排队行调整顺序");
+        }
         let all_checked =
             !self.matched.is_empty() && self.matched.iter().all(|i| self.selected.contains(i));
         let some_checked =
@@ -155,6 +195,7 @@ impl MainView {
                 let had_query = !s.query.is_empty() || !s.input.read(cx).value().is_empty();
                 s.input.update(cx, |i, cx| i.set_value("", window, cx));
                 s.query.clear();
+                s.clear_content_search();
                 if !had_query && s.filter != 0 {
                     s.filter = 0;
                     s.notice = "已重置状态筛选".into();
@@ -249,6 +290,7 @@ impl MainView {
         let drawer_open =
             wide && self.page == 0 && self.detail.is_some_and(|i| i < self.tasks.len());
         let show_speed = wide && !drawer_open;
+        let show_drag_gutter = self.filter == 2 && self.sort == 0 && !self.matched.is_empty();
         let table_head = div()
             .flex()
             .items_center()
@@ -263,6 +305,9 @@ impl MainView {
             .text_size(px(11.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(muted)
+            .when(show_drag_gutter, |el| {
+                el.child(div().w(px(14.)).flex_shrink_0())
+            })
             .child(
                 Checkbox::new("head-check")
                     .checked(all_checked)
@@ -483,6 +528,19 @@ impl MainView {
                     .flex()
                     .items_center()
                     .gap(px(6.))
+                    .children((real && item.status == 4).then(|| {
+                        btn_icon(
+                            "dr-completed-popup",
+                            LucideIcon::CircleCheck,
+                            "完成浮窗",
+                            false,
+                            cx,
+                            move |s, _, cx| {
+                                s.open_completed_popup_for_idx(idx, cx);
+                            },
+                        )
+                        .small()
+                    }))
                     .children(real.then(|| {
                         btn_icon(
                             "dr-popup",
@@ -908,6 +966,7 @@ impl MainView {
                 |s, window, cx| {
                     s.filter = 0;
                     s.query.clear();
+                    s.clear_content_search();
                     s.input.update(cx, |i, cx| i.set_value("", window, cx));
                     s.refresh();
                     s.notice = "已重置筛选条件".into();
@@ -1010,6 +1069,14 @@ impl MainView {
                 cx.notify();
             }));
 
+        let body_hit = !self.query.trim().is_empty()
+            && rec_id
+                .as_deref()
+                .is_some_and(|id| self.content_hits.contains(id));
+        let draggable_queue = item.status == 2 && self.sort == 0;
+        let drag_name = item.name.clone();
+        let drag_id = rec_id.clone();
+
         let mut info = div()
             .id(("open", idx))
             .flex()
@@ -1034,6 +1101,9 @@ impl MainView {
                     .gap(px(6.))
                     .min_w_0()
                     .child(Tag::secondary().xsmall().child(file_tag(&item.name)))
+                    .when(body_hit, |el| {
+                        el.child(Tag::color(ColorName::Purple).xsmall().child("正文命中"))
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -1189,7 +1259,7 @@ impl MainView {
         );
 
         let weak = cx.entity().downgrade();
-        div()
+        let mut row = div()
             .id(("task-row", idx))
             .flex()
             .items_center()
@@ -1204,142 +1274,195 @@ impl MainView {
             .border_color(border)
             .bg(if checked { row_active } else { row_bg })
             .hover(move |s| s.bg(row_hover))
-            .context_menu(move |mut menu, _w, _cx| {
-                if let Some(tid) = rec_id.clone() {
-                    let wk = weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new("打开所在目录")
-                            .icon(LucideIcon::FolderOpen)
-                            .on_click(move |_, _, cx| {
-                                let _ = wk.update(cx, |s, cx| {
-                                    s.ops_open_dir(&tid);
-                                    cx.notify();
-                                });
-                            }),
-                    );
-                }
-                {
-                    let wk = weak.clone();
-                    let u = url_copy.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new("复制下载链接")
-                            .icon(LucideIcon::Copy)
-                            .on_click(move |_, w, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(u.clone()));
-                                let _ = wk.update(cx, |s, cx| {
-                                    s.notice = "已复制下载链接".into();
-                                    cx.notify();
-                                });
-                                toast("已复制下载链接", false, w, cx);
-                            }),
-                    );
-                }
-                if real {
-                    let wk = weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new("打开独立进度窗")
-                            .icon(LucideIcon::ExternalLink)
-                            .on_click(move |_, _, cx| {
-                                let _ = wk.update(cx, |s, cx| {
-                                    s.open_progress_popup_for_idx(idx, cx);
-                                    cx.notify();
-                                });
-                            }),
-                    );
-                }
-                if status == 1 {
-                    let wk = weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new("暂停下载")
-                            .icon(LucideIcon::Pause)
-                            .on_click(move |_, _, cx| {
-                                let _ = wk.update(cx, |s, cx| {
-                                    s.control(idx, 3);
-                                    cx.notify();
-                                });
-                            }),
-                    );
-                } else if matches!(status, 2 | 3) {
-                    let wk = weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new("恢复下载")
-                            .icon(LucideIcon::Play)
-                            .on_click(move |_, _, cx| {
-                                let _ = wk.update(cx, |s, cx| {
-                                    s.control(idx, 1);
-                                    cx.notify();
-                                });
-                            }),
-                    );
-                } else if matches!(status, 4..=6) {
-                    let wk = weak.clone();
-                    let lbl = if status == 4 {
-                        "重新下载"
-                    } else {
-                        "重试下载"
-                    };
-                    menu = menu.item(
-                        PopupMenuItem::new(lbl)
-                            .icon(LucideIcon::RotateCcw)
-                            .on_click(move |_, _, cx| {
-                                let _ = wk.update(cx, |s, cx| {
-                                    s.control(idx, 1);
-                                    cx.notify();
-                                });
-                            }),
-                    );
-                }
-                {
-                    let wk = weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new("查看详情")
-                            .icon(LucideIcon::Info)
-                            .on_click(move |_, w, cx| {
-                                let _ = wk.update(cx, |s, cx| {
-                                    s.detail = Some(idx);
-                                    if w.viewport_size().width < px(1000.0) {
-                                        s.go(2);
-                                    }
-                                    cx.notify();
-                                });
-                            }),
-                    );
-                }
-                if matches!(status, 1..=3) {
-                    let wk = weak.clone();
-                    menu = menu.separator().item(
-                        PopupMenuItem::new("取消任务")
-                            .icon(LucideIcon::X)
-                            .danger()
-                            .on_click(move |_, w, cx| {
-                                let _ = wk.update(cx, |s, cx| {
-                                    s.open_cancel_dialog(idx, w, cx);
-                                    cx.notify();
-                                });
-                            }),
-                    );
-                } else if let Some(tid) = rec_id.clone() {
-                    let wk = weak.clone();
-                    menu = menu.separator().item(
-                        PopupMenuItem::new("移除记录")
-                            .icon(LucideIcon::Trash)
-                            .danger()
-                            .on_click(move |_, w, cx| {
-                                let _ = wk.update(cx, |s, cx| {
-                                    s.ops_open_remove_dialog(&tid, w, cx);
-                                    cx.notify();
-                                });
-                            }),
-                    );
-                }
-                menu
+            .when(draggable_queue, |el| {
+                el.child(
+                    div().flex_shrink_0().cursor_grab().child(
+                        Icon::new(LucideIcon::GripVertical)
+                            .small()
+                            .text_color(muted),
+                    ),
+                )
             })
             .child(check)
             .child(info)
             .child(progress)
             .children(speed_col)
             .child(badge)
-            .child(act)
-            .into_any_element()
+            .child(act);
+
+        if draggable_queue {
+            let drop_dst_id = rec_id.clone();
+            let drag_payload = DragQueuedTask {
+                id: drag_id,
+                idx,
+                name: drag_name,
+            };
+            row = row
+                .on_drag(drag_payload, |drag, _, _, cx| {
+                    cx.new(|_| DragTaskBadge {
+                        name: drag.name.clone(),
+                    })
+                })
+                .can_drop(|any, _, _| any.is::<DragQueuedTask>())
+                .drag_over::<DragQueuedTask>(|style, _, _, cx| {
+                    style
+                        .border_t_2()
+                        .border_color(cx.theme().primary)
+                        .bg(cx.theme().list_active)
+                })
+                .on_drop(cx.listener(move |s, drag: &DragQueuedTask, _, cx| {
+                    if let (Some(src), Some(dst)) = (drag.id.clone(), drop_dst_id.clone()) {
+                        s.ops_reorder_drag(src, dst);
+                    } else if s.service.is_none() {
+                        s.reorder_demo_queue(drag.idx, idx);
+                    }
+                    cx.notify();
+                }));
+        }
+
+        row.context_menu(move |mut menu, _w, _cx| {
+            if let Some(tid) = rec_id.clone() {
+                let wk = weak.clone();
+                menu = menu.item(
+                    PopupMenuItem::new("打开所在目录")
+                        .icon(LucideIcon::FolderOpen)
+                        .on_click(move |_, _, cx| {
+                            let _ = wk.update(cx, |s, cx| {
+                                s.ops_open_dir(&tid);
+                                cx.notify();
+                            });
+                        }),
+                );
+            }
+            {
+                let wk = weak.clone();
+                let u = url_copy.clone();
+                menu = menu.item(
+                    PopupMenuItem::new("复制下载链接")
+                        .icon(LucideIcon::Copy)
+                        .on_click(move |_, w, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(u.clone()));
+                            let _ = wk.update(cx, |s, cx| {
+                                s.notice = "已复制下载链接".into();
+                                cx.notify();
+                            });
+                            toast("已复制下载链接", false, w, cx);
+                        }),
+                );
+            }
+            if real && status == 4 {
+                let wk = weak.clone();
+                menu = menu.item(
+                    PopupMenuItem::new("打开完成浮窗")
+                        .icon(LucideIcon::CircleCheck)
+                        .on_click(move |_, _, cx| {
+                            let _ = wk.update(cx, |s, cx| {
+                                s.open_completed_popup_for_idx(idx, cx);
+                                cx.notify();
+                            });
+                        }),
+                );
+            }
+            if real {
+                let wk = weak.clone();
+                menu = menu.item(
+                    PopupMenuItem::new("打开独立进度窗")
+                        .icon(LucideIcon::ExternalLink)
+                        .on_click(move |_, _, cx| {
+                            let _ = wk.update(cx, |s, cx| {
+                                s.open_progress_popup_for_idx(idx, cx);
+                                cx.notify();
+                            });
+                        }),
+                );
+            }
+            if status == 1 {
+                let wk = weak.clone();
+                menu = menu.item(
+                    PopupMenuItem::new("暂停下载")
+                        .icon(LucideIcon::Pause)
+                        .on_click(move |_, _, cx| {
+                            let _ = wk.update(cx, |s, cx| {
+                                s.control(idx, 3);
+                                cx.notify();
+                            });
+                        }),
+                );
+            } else if matches!(status, 2 | 3) {
+                let wk = weak.clone();
+                menu = menu.item(
+                    PopupMenuItem::new("恢复下载")
+                        .icon(LucideIcon::Play)
+                        .on_click(move |_, _, cx| {
+                            let _ = wk.update(cx, |s, cx| {
+                                s.control(idx, 1);
+                                cx.notify();
+                            });
+                        }),
+                );
+            } else if matches!(status, 4..=6) {
+                let wk = weak.clone();
+                let lbl = if status == 4 {
+                    "重新下载"
+                } else {
+                    "重试下载"
+                };
+                menu = menu.item(
+                    PopupMenuItem::new(lbl)
+                        .icon(LucideIcon::RotateCcw)
+                        .on_click(move |_, _, cx| {
+                            let _ = wk.update(cx, |s, cx| {
+                                s.control(idx, 1);
+                                cx.notify();
+                            });
+                        }),
+                );
+            }
+            {
+                let wk = weak.clone();
+                menu = menu.item(
+                    PopupMenuItem::new("查看详情")
+                        .icon(LucideIcon::Info)
+                        .on_click(move |_, w, cx| {
+                            let _ = wk.update(cx, |s, cx| {
+                                s.detail = Some(idx);
+                                if w.viewport_size().width < px(1000.0) {
+                                    s.go(2);
+                                }
+                                cx.notify();
+                            });
+                        }),
+                );
+            }
+            if matches!(status, 1..=3) {
+                let wk = weak.clone();
+                menu = menu.separator().item(
+                    PopupMenuItem::new("取消任务")
+                        .icon(LucideIcon::X)
+                        .danger()
+                        .on_click(move |_, w, cx| {
+                            let _ = wk.update(cx, |s, cx| {
+                                s.open_cancel_dialog(idx, w, cx);
+                                cx.notify();
+                            });
+                        }),
+                );
+            } else if let Some(tid) = rec_id.clone() {
+                let wk = weak.clone();
+                menu = menu.separator().item(
+                    PopupMenuItem::new("移除记录")
+                        .icon(LucideIcon::Trash)
+                        .danger()
+                        .on_click(move |_, w, cx| {
+                            let _ = wk.update(cx, |s, cx| {
+                                s.ops_open_remove_dialog(&tid, w, cx);
+                                cx.notify();
+                            });
+                        }),
+                );
+            }
+            menu
+        })
+        .into_any_element()
     }
 }

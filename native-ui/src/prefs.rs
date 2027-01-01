@@ -141,6 +141,8 @@ struct Loaded {
     dark: Option<bool>,
     compact: Option<bool>,
     popup_progress: Option<bool>,
+    popup_completed: Option<bool>,
+    after_done: Option<String>,
     tray: bool,
     close_to_tray: bool,
     notify: bool,
@@ -266,6 +268,9 @@ impl MainView {
             let compact = parse_on_off(get_key(&engine, "gpui_compact", &mut had_err).await);
             let popup_progress =
                 parse_on_off(get_key(&engine, "gpui_popup_progress", &mut had_err).await);
+            let popup_completed =
+                parse_on_off(get_key(&engine, "gpui_popup_completed", &mut had_err).await);
+            let after_done = get_key(&engine, "after_done", &mut had_err).await;
             let tray =
                 parse_on_off(get_key(&engine, "gpui_tray", &mut had_err).await).unwrap_or(false);
             let close_to_tray =
@@ -303,6 +308,8 @@ impl MainView {
                 dark,
                 compact,
                 popup_progress,
+                popup_completed,
+                after_done,
                 tray,
                 close_to_tray,
                 notify,
@@ -349,6 +356,13 @@ impl MainView {
                 }
                 if let Some(pp) = data.popup_progress {
                     s.popups.auto_progress = pp;
+                }
+                if let Some(pc) = data.popup_completed {
+                    s.popups.auto_completed = pc;
+                }
+                if data.after_done.is_some() {
+                    s.popups.done_action =
+                        popups::DoneAction::from_setting(data.after_done.as_deref());
                 }
                 s.prefs.loaded = true;
                 s.apply_persisted_desktop(data.tray, data.close_to_tray, data.notify);
@@ -428,7 +442,7 @@ impl MainView {
                 return;
             }
         };
-        let pairs: [(&str, String); 16] = [
+        let pairs: [(&str, String); 18] = [
             ("default_dir", dir.clone()),
             ("max_concurrent", limit.to_string()),
             ("segments", segments.to_string()),
@@ -459,6 +473,14 @@ impl MainView {
             (
                 "gpui_popup_progress",
                 on_off(self.popups.auto_progress).to_string(),
+            ),
+            (
+                "gpui_popup_completed",
+                on_off(self.popups.auto_completed).to_string(),
+            ),
+            (
+                "after_done",
+                self.popups.done_action.as_setting().to_string(),
             ),
         ];
         self.prefs.saving = true;
@@ -901,6 +923,41 @@ impl MainView {
                                     })),
                             ),
                     ),
+            )
+            .child(
+                panel(cx)
+                    .child(field_label("全部下载完成后默认动作", cx))
+                    .child(
+                        div().flex().child(
+                            TabBar::new("prefs-after-done")
+                                .segmented()
+                                .selected_index(match self.popups.done_action {
+                                    popups::DoneAction::OpenFolder => 1,
+                                    popups::DoneAction::Sleep => 2,
+                                    popups::DoneAction::Shutdown => 3,
+                                    _ => 0,
+                                })
+                                .on_click(cx.listener(|s, ix: &usize, _, cx| {
+                                    let next = match *ix {
+                                        1 => popups::DoneAction::OpenFolder,
+                                        2 => popups::DoneAction::Sleep,
+                                        3 => popups::DoneAction::Shutdown,
+                                        _ => popups::DoneAction::None,
+                                    };
+                                    s.popups.done_action = next;
+                                    s.sync_progress_popup(cx);
+                                    cx.notify();
+                                }))
+                                .child(Tab::new().label("无操作"))
+                                .child(Tab::new().label("打开目录"))
+                                .child(Tab::new().label("休眠电脑"))
+                                .child(Tab::new().label("关闭电脑")),
+                        ),
+                    )
+                    .child(helper_text(
+                        "休眠与关机仅在所有未完成任务结束后触发，并附带 30 秒可取消倒计时。",
+                        cx,
+                    )),
             )
             .child(
                 panel(cx)

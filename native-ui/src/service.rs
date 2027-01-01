@@ -59,6 +59,7 @@ pub struct Record {
     pub total: Option<u64>,
     pub bps: u64,
     pub priority: i32,
+    pub queue_order: i64,
     pub error: String,
     pub segments: Vec<SegSnap>,
 }
@@ -85,6 +86,7 @@ struct SharedState {
     pending_order: Vec<String>,
     known: HashMap<String, Record>,
     started: Vec<(String, String)>,
+    completed: Vec<String>,
     notice: Option<String>,
     last_created_id: Option<String>,
 }
@@ -96,6 +98,7 @@ impl SharedState {
             pending_order: Vec::new(),
             known: HashMap::new(),
             started: Vec::new(),
+            completed: Vec::new(),
             notice: None,
             last_created_id: None,
         }
@@ -106,6 +109,12 @@ impl SharedState {
             slot.1 = label;
         } else {
             self.started.push((task_id, label));
+        }
+    }
+
+    fn push_completed(&mut self, task_id: String) {
+        if !self.completed.iter().any(|id| id == &task_id) {
+            self.completed.push(task_id);
         }
     }
 
@@ -276,6 +285,11 @@ impl Service {
     pub fn drain_started(&self) -> Vec<(String, String)> {
         let mut state = lock_unpoisoned(&self.shared);
         std::mem::take(&mut state.started)
+    }
+
+    pub fn drain_completed(&self) -> Vec<String> {
+        let mut state = lock_unpoisoned(&self.shared);
+        std::mem::take(&mut state.completed)
     }
 }
 
@@ -490,6 +504,8 @@ async fn handle_event(
                 task_statuses,
             )
             .await;
+            let mut state = lock_unpoisoned(shared);
+            state.push_completed(task_id);
         }
         EngineEvent::Started { task_id, label } => {
             {
@@ -912,6 +928,7 @@ fn task_to_record(task: &Task, prev: Option<&Record>, prev_status: Option<&TaskS
         total,
         bps,
         priority: task.priority,
+        queue_order: task.queue_order,
         error,
         segments: Vec::new(),
     }

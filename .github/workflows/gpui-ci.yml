@@ -74,10 +74,15 @@ jobs:
         working-directory: native-ui
         run: cargo build --release --locked
 
+      - name: Install NSIS (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install nsis --no-progress -y
+
       - name: Package portable artifact (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: pwsh -NoProfile -File scripts/package-gpui.ps1 -OutDir dist -SkipBuild
+        run: pwsh -NoProfile -File scripts/package-gpui.ps1 -OutDir dist -SkipBuild -RequireInstaller
 
       - name: Package portable artifact (Unix)
         if: runner.os != 'Windows'

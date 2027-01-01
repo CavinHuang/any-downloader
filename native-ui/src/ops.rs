@@ -533,15 +533,77 @@ impl MainView {
             self.notice = "仅排队中任务可调整队列顺序".into();
             return;
         }
+        let prio = rec.priority;
         let tid = id.to_string();
         let ok = self.job(move |engine, ui| async move {
-            let res = engine.reorder_queue(&tid, dir).await;
+            let res = if dir == "top" {
+                engine
+                    .reorder_queue(&tid, "top")
+                    .await
+                    .map_err(|e| e.to_string())
+            } else {
+                match engine.list_tasks(Some(dl_model::TaskStatus::Queued)).await {
+                    Ok(queued) => {
+                        let same_prio: Vec<String> = queued
+                            .into_iter()
+                            .filter(|t| t.priority == prio)
+                            .map(|t| t.id)
+                            .collect();
+                        let target = compute_reordered_dir(&same_prio, &tid, dir);
+                        apply_order_via_top(&engine, &target).await
+                    }
+                    Err(e) => Err(e.to_string()),
+                }
+            };
             ui.post(move |s, _w, _cx| match res {
                 Ok(()) => {
                     s.notice = format!("任务队列已{label}");
                     s.resync();
                 }
                 Err(e) => s.notice = format!("调整队列失败: {}", safe_err(e)),
+            });
+        });
+        self.guard_queued(ok);
+    }
+
+    pub(super) fn ops_reorder_drag(&mut self, src_id: String, dst_id: String) {
+        if src_id == dst_id {
+            return;
+        }
+        let Some(src) = self.records.iter().find(|r| r.id == src_id) else {
+            return;
+        };
+        let Some(dst) = self.records.iter().find(|r| r.id == dst_id) else {
+            return;
+        };
+        if src.status != 2 || dst.status != 2 {
+            self.notice = "仅排队中任务可拖拽调整队列顺序".into();
+            return;
+        }
+        if src.priority != dst.priority {
+            self.notice = "仅支持同优先级排队任务内拖拽排序".into();
+            return;
+        }
+        let prio = src.priority;
+        let ok = self.job(move |engine, ui| async move {
+            let res = match engine.list_tasks(Some(dl_model::TaskStatus::Queued)).await {
+                Ok(queued) => {
+                    let same_prio: Vec<String> = queued
+                        .into_iter()
+                        .filter(|t| t.priority == prio)
+                        .map(|t| t.id)
+                        .collect();
+                    let target = compute_reordered_ids(&same_prio, &src_id, &dst_id);
+                    apply_order_via_top(&engine, &target).await
+                }
+                Err(e) => Err(e.to_string()),
+            };
+            ui.post(move |s, _w, _cx| match res {
+                Ok(()) => {
+                    s.notice = "已通过拖拽调整队列顺序".into();
+                    s.resync();
+                }
+                Err(e) => s.notice = format!("拖拽调整队列失败: {}", safe_err(e)),
             });
         });
         self.guard_queued(ok);
@@ -652,10 +714,11 @@ impl MainView {
         let tid = id.to_string();
         let ok = self.job(move |engine, ui| async move {
             let res = engine.remove(&tid).await;
-            ui.post(move |s, _w, _cx| match res {
+            ui.post(move |s, _w, cx| match res {
                 Ok(true) => {
                     s.ops.clear_task(&tid);
                     s.notice = "已移除记录并清理临时残留（成品文件保留）".into();
+                    s.dismiss_completed_task(Some(&tid), cx);
                     s.removed(&tid);
                     s.go(0);
                 }
@@ -712,9 +775,115 @@ fn safe_err(err: impl std::fmt::Display) -> String {
     out
 }
 
+pub(crate) fn compute_reordered_ids(
+    ordered_same_prio: &[String],
+    src_id: &str,
+    dst_id: &str,
+) -> Vec<String> {
+    let mut out = ordered_same_prio.to_vec();
+    let Some(src_idx) = out.iter().position(|id| id == src_id) else {
+        return out;
+    };
+    let Some(dst_idx) = out.iter().position(|id| id == dst_id) else {
+        return out;
+    };
+    if src_idx == dst_idx {
+        return out;
+    }
+    let moved = out.remove(src_idx);
+    out.insert(dst_idx, moved);
+    out
+}
+
+pub(crate) fn compute_reordered_dir(
+    ordered_same_prio: &[String],
+    id: &str,
+    dir: &str,
+) -> Vec<String> {
+    let mut out = ordered_same_prio.to_vec();
+    let Some(idx) = out.iter().position(|x| x == id) else {
+        return out;
+    };
+    match dir {
+        "top" if idx > 0 => {
+            let moved = out.remove(idx);
+            out.insert(0, moved);
+        }
+        "up" if idx > 0 => {
+            out.swap(idx, idx - 1);
+        }
+        "down" if idx + 1 < out.len() => {
+            out.swap(idx, idx + 1);
+        }
+        "bottom" if idx + 1 < out.len() => {
+            let moved = out.remove(idx);
+            out.push(moved);
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Applies an exact same-priority queue order using `Engine::reorder_queue(id, "top")` in reverse.
+/// Avoids relying on `dl-engine`'s `"up"` / `"down"` swap branch (which is inverted when
+/// `queue_order` values already differ) while keeping `crates/dl-engine` unchanged.
+pub(crate) async fn apply_order_via_top(
+    engine: &Engine,
+    target_order: &[String],
+) -> Result<(), String> {
+    for id in target_order.iter().rev() {
+        engine
+            .reorder_queue(id, "top")
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{format_rate, is_safe_idle, is_stale, safe_err};
+    use super::{
+        compute_reordered_dir, compute_reordered_ids, format_rate, is_safe_idle, is_stale, safe_err,
+    };
+
+    #[test]
+    fn compute_reordered_handles_drag_and_directions() {
+        let ids: Vec<String> = ["a", "b", "c", "d"]
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect();
+        assert_eq!(
+            compute_reordered_ids(&ids, "c", "a"),
+            vec!["c", "a", "b", "d"]
+        );
+        assert_eq!(
+            compute_reordered_ids(&ids, "d", "b"),
+            vec!["a", "d", "b", "c"]
+        );
+        assert_eq!(
+            compute_reordered_ids(&ids, "a", "d"),
+            vec!["b", "c", "d", "a"]
+        );
+        assert_eq!(compute_reordered_ids(&ids, "b", "b"), ids);
+        assert_eq!(compute_reordered_ids(&ids, "x", "b"), ids);
+
+        assert_eq!(
+            compute_reordered_dir(&ids, "c", "top"),
+            vec!["c", "a", "b", "d"]
+        );
+        assert_eq!(
+            compute_reordered_dir(&ids, "c", "up"),
+            vec!["a", "c", "b", "d"]
+        );
+        assert_eq!(
+            compute_reordered_dir(&ids, "b", "down"),
+            vec!["a", "c", "b", "d"]
+        );
+        assert_eq!(
+            compute_reordered_dir(&ids, "a", "bottom"),
+            vec!["b", "c", "d", "a"]
+        );
+    }
 
     #[test]
     fn safe_idle_and_stale_checks() {

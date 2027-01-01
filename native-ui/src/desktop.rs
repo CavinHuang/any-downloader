@@ -4,6 +4,59 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PowerAction {
+    Sleep,
+    Shutdown,
+}
+
+impl PowerAction {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Sleep => "休眠电脑",
+            Self::Shutdown => "关闭电脑",
+        }
+    }
+}
+
+pub(crate) fn power_command_spec(action: PowerAction) -> (&'static str, &'static [&'static str]) {
+    #[cfg(target_os = "windows")]
+    match action {
+        PowerAction::Shutdown => ("shutdown", &["/s", "/t", "60"]),
+        PowerAction::Sleep => ("rundll32.exe", &["powrprof.dll,SetSuspendState", "0,1,0"]),
+    }
+    #[cfg(target_os = "macos")]
+    match action {
+        PowerAction::Shutdown => (
+            "osascript",
+            &["-e", "tell app \"System Events\" to shut down"],
+        ),
+        PowerAction::Sleep => ("pmset", &["sleepnow"]),
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    match action {
+        PowerAction::Shutdown => ("shutdown", &["-h", "+1"]),
+        PowerAction::Sleep => ("systemctl", &["suspend"]),
+    }
+}
+
+pub(crate) fn execute_power_action(action: PowerAction) -> Result<(), String> {
+    if std::env::var_os("ANYTHING_GPUI_DRY_RUN_POWER").is_some() {
+        return Ok(());
+    }
+    let (program, args) = power_command_spec(action);
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("执行{}失败 ({:?})", action.label(), e.kind()))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TaskbarState {
     None,
     Indeterminate,
@@ -322,6 +375,25 @@ impl MainView {
                                 "已开启独立进度弹窗（已自动保存）".into()
                             } else {
                                 "已关闭自动弹出独立进度窗（已自动保存）".into()
+                            };
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Switch::new("desktop-popup-completed-switch")
+                        .label("独立完成弹窗")
+                        .checked(self.popups.auto_completed)
+                        .on_change(cx.listener(|s, checked: &bool, _, cx| {
+                            s.popups.auto_completed = *checked;
+                            let on = *checked;
+                            s.save_setting_kv(
+                                "gpui_popup_completed",
+                                if on { "on" } else { "off" }.to_string(),
+                            );
+                            s.desktop.status_msg = if on {
+                                "已开启独立完成弹窗（已自动保存）".into()
+                            } else {
+                                "已关闭自动弹出独立完成窗（已自动保存）".into()
                             };
                             cx.notify();
                         })),
@@ -1427,6 +1499,7 @@ mod tests {
             total,
             bps: 0,
             priority: 0,
+            queue_order: 0,
             error: String::new(),
             segments: Vec::new(),
         }
@@ -1530,5 +1603,31 @@ mod tests {
         assert!(!super::read_file_autostart(&file));
         // Deleting an already absent entry is idempotent
         super::write_file_autostart(&file, false, "").unwrap();
+    }
+
+    #[test]
+    fn power_command_spec_returns_expected_platform_command() {
+        let (shut_prog, shut_args) = super::power_command_spec(super::PowerAction::Shutdown);
+        let (sleep_prog, sleep_args) = super::power_command_spec(super::PowerAction::Sleep);
+        assert!(!shut_prog.is_empty());
+        assert!(!shut_args.is_empty());
+        assert!(!sleep_prog.is_empty());
+        assert!(!sleep_args.is_empty());
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(shut_prog, "shutdown");
+            assert_eq!(shut_args, &["/s", "/t", "60"]);
+            assert_eq!(sleep_prog, "rundll32.exe");
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(shut_prog, "osascript");
+            assert_eq!(sleep_prog, "pmset");
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            assert_eq!(shut_prog, "shutdown");
+            assert_eq!(sleep_prog, "systemctl");
+        }
     }
 }

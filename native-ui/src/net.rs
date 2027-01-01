@@ -2,8 +2,11 @@ use super::*;
 use dl_engine::site_adapt::MirrorLatency;
 use dl_net::diag::{SpeedProgress, SpeedTestResult};
 use serde_json::Value;
+use std::collections::VecDeque;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
+
+const MAX_SPEED_SAMPLES: usize = 40;
 
 const SERVICES: [(&str, &str, bool); 12] = [
     ("Google", "Google", false),
@@ -50,13 +53,15 @@ pub(super) struct State {
     svcs: [SvcState; 12],
     all_busy: bool,
     all_seq: u64,
-    speed_busy: bool,
-    speed_canceling: bool,
+    pub(super) speed_server: &'static str,
+    pub(super) speed_busy: bool,
+    pub(super) speed_canceling: bool,
     speed_seq: u64,
     speed_cancel: Option<CancellationToken>,
-    speed_prog: Option<SpeedProgress>,
-    speed_res: Option<SpeedTestResult>,
-    speed_err: Option<String>,
+    pub(super) speed_prog: Option<SpeedProgress>,
+    pub(super) speed_res: Option<SpeedTestResult>,
+    pub(super) speed_err: Option<String>,
+    pub(super) speed_samples: VecDeque<u64>,
     mirror_busy: bool,
     mirror_seq: u64,
     mirrors: Vec<MirrorLatency>,
@@ -65,7 +70,9 @@ pub(super) struct State {
 
 impl State {
     pub(super) fn new(_: &mut Window, _: &mut Context<MainView>) -> Self {
-        Self::default()
+        let mut s = Self::default();
+        s.speed_server = "auto";
+        s
     }
 }
 
@@ -417,25 +424,45 @@ impl MainView {
                     .text_color(muted),
             );
 
-        let speed_btn = if self.net.speed_busy {
-            btn(
-                "net-speed-cancel",
-                if self.net.speed_canceling {
-                    "取消中..."
-                } else {
-                    "取消测速"
-                },
-                true,
-                cx,
-                |s, _, _| s.net_cancel_speed(),
-            )
-            .icon(LucideIcon::CircleStop)
-            .loading(self.net.speed_canceling)
+        let speed_actions = if self.net.speed_busy {
+            line()
+                .child(
+                    btn(
+                        "net-speed-cancel",
+                        if self.net.speed_canceling {
+                            "取消中..."
+                        } else {
+                            "取消测速"
+                        },
+                        false,
+                        cx,
+                        |s, _, cx| s.net_cancel_speed(cx),
+                    )
+                    .danger()
+                    .icon(LucideIcon::CircleStop)
+                    .loading(self.net.speed_canceling),
+                )
+                .child(
+                    btn(
+                        "net-speed-open",
+                        "查看测速窗口",
+                        true,
+                        cx,
+                        |s, _, cx| s.open_speed_test_popup(cx),
+                    )
+                    .icon(LucideIcon::ExternalLink),
+                )
         } else {
-            btn("net-speed-start", "开始测速", true, cx, |s, _, _| {
-                s.net_start_speed()
-            })
-            .icon(LucideIcon::Gauge)
+            line().child(
+                btn(
+                    "net-speed-open",
+                    "打开测速窗口",
+                    true,
+                    cx,
+                    |s, _, cx| s.open_speed_test_popup(cx),
+                )
+                .icon(LucideIcon::Gauge),
+            )
         };
         let mut speed_card = panel(cx).child(
             line()
@@ -446,7 +473,7 @@ impl MainView {
                         .font_semibold()
                         .text_color(fg),
                 )
-                .child(speed_btn),
+                .child(speed_actions),
         );
         if self.net.speed_busy {
             if let Some(pr) = &self.net.speed_prog {
@@ -518,7 +545,7 @@ impl MainView {
                 ]));
             } else if self.net.speed_err.is_none() {
                 speed_card = speed_card.child(
-                    Label::new("点击“开始测速”执行多线程下载测速，可随时取消")
+                    Label::new("在独立测速窗口中选择节点、查看实时带宽曲线并按需开始或取消")
                         .text_xs()
                         .text_color(muted),
                 );
@@ -776,7 +803,7 @@ impl MainView {
         }
     }
 
-    fn net_start_speed(&mut self) {
+    pub(super) fn net_start_speed(&mut self, server: &'static str, cx: &mut Context<Self>) {
         if self.net.speed_busy {
             self.notice = "测速正在进行中".into();
             return;
@@ -784,34 +811,46 @@ impl MainView {
         self.net.speed_seq += 1;
         let seq = self.net.speed_seq;
         let tok = CancellationToken::new();
+        self.net.speed_server = server;
         self.net.speed_busy = true;
         self.net.speed_canceling = false;
         self.net.speed_cancel = Some(tok.clone());
         self.net.speed_prog = None;
+        self.net.speed_res = None;
         self.net.speed_err = None;
+        self.net.speed_samples.clear();
+        self.sync_speed_popup(cx);
         let queued = self.job(move |engine, ui| async move {
             let Ok(proxy) = engine.effective_proxy().await else {
-                ui.post(move |s, _, _| {
+                ui.post(move |s, _, cx| {
                     if s.net.speed_seq == seq {
                         s.net.speed_busy = false;
                         s.net.speed_canceling = false;
                         s.net.speed_cancel = None;
                         s.net.speed_err = Some("读取代理配置失败".into());
+                        s.sync_speed_popup(cx);
                     }
                 });
                 return;
             };
             let ui_cb = ui.clone();
-            let res = dl_net::diag::run_speed_test(proxy.as_deref(), "auto", tok, move |pr| {
-                ui_cb.post(move |s, _, _| {
+            let res = dl_net::diag::run_speed_test(proxy.as_deref(), server, tok, move |pr| {
+                ui_cb.post(move |s, _, cx| {
                     if s.net.speed_seq == seq && s.net.speed_busy {
+                        if pr.phase == "download" || pr.phase == "downloading" {
+                            if s.net.speed_samples.len() >= MAX_SPEED_SAMPLES {
+                                s.net.speed_samples.pop_front();
+                            }
+                            s.net.speed_samples.push_back(pr.current_bps);
+                        }
                         s.net.speed_prog = Some(pr);
+                        s.sync_speed_popup(cx);
                     }
                 });
             })
             .await
             .map_err(|_| "测速失败，请检查网络或代理设置".to_string());
-            ui.post(move |s, _, _| {
+            ui.post(move |s, _, cx| {
                 if s.net.speed_seq != seq {
                     return;
                 }
@@ -833,20 +872,23 @@ impl MainView {
                         })
                     }
                 }
+                s.sync_speed_popup(cx);
             });
         });
         if !queued {
             self.net.speed_busy = false;
             self.net.speed_cancel = None;
             self.notice = "后台任务繁忙，请稍后重试".into();
+            self.sync_speed_popup(cx);
         }
     }
 
-    fn net_cancel_speed(&mut self) {
+    pub(super) fn net_cancel_speed(&mut self, cx: &mut Context<Self>) {
         if let Some(tok) = self.net.speed_cancel.take() {
             tok.cancel();
             self.net.speed_canceling = true;
             self.notice = "正在取消测速...".into();
+            self.sync_speed_popup(cx);
         }
     }
 

@@ -10,7 +10,7 @@
 |D03|Windows 独立预览接入 dl-engine|本地 HTTP 闭环通过，积压与异常退出待补测|U03 七张截图初检通过|
 |D04–05|全功能接入已交付（高级操作/嗅探/HLS/确认流）|C04–05 本地集成 28 项通过，异常强杀与媒体合并全集待补测|U04–05 静态复核无硬性阻断，动态/IME/多 DPI 待补|
 |D06–07|设置持久化/诊断/扩展 HTTP 桥接与桌面集成已交付|本地协议/隔离/注册表未污染已核，跨平台与无闪窗待补|U06 静态复核无硬性阻断，U07 托盘与重连待实测|
-|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（彻底迁移至 `gpui-kit = "=1.2.0"` 并启用 `set_locale("zh-CN")`、Toast 位于状态栏上方、补齐跨平台选择器/自启动/通知与 Linux D-Bus 定位、打通签名更新清单与带进度暂存验签、全量业务能力与隔离版 Windows NSIS 预览安装器）|C08–09 全仓本地回归与三平台 CI 通过（`GPUI Preview CI #52989293996`，Windows/macOS/Ubuntu 各 `53/53`、`clippy -D warnings` 零警告；工作区 201 / 扩展 transport+UI / 前端 11）；正式签名待配置|U08–09 本轮独立复核 **7/7 通过**（0 阻断，含 `26-toast-above-statusbar.png` 实证，全套 **26** 张截图归档）；多 DPI/真实 IME 候选窗/macOS/Linux 实机交互待测|
+|D08–09|Windows 预览候选 `v0.9.0-preview.1` 已交付（全部 5 项延期项已纳入：电源动作与 30 秒倒计时、独立完成浮窗、GPUI 拖拽队列排序、全文正文搜索、独立网速测试窗口；并接入 Windows CI NSIS 自动打包）|C08–09 全仓本地回归通过（`native-ui` **60/60** / 工作区 201 / 扩展 transport / 前端 11），新一轮三平台 CI 待本次推送验证|U08–09 独立复核 **7/7 通过**（0 阻断，全套 **30** 张截图归档）；多 DPI/真实 IME 候选窗/macOS/Linux 实机交互待测|
 
 ## C00 · Codex 独立复核
 
@@ -377,3 +377,27 @@ Antigravity 两条开发线并行交付，Codex 复审后集成。Windows 标题
     - `macos-latest`（arm64，job `164067531175`，`14m49s`）：**53 passed, 0 failed, 0 ignored**（2.73s）；产物 `anything-gpui-macos-arm64`（`15,844,778` bytes，`.tar.gz` 内含可执行文件、说明与扩展包）。
     - `ubuntu-22.04`（x64，job `164067530864`，`10m32s`）：**53 passed, 0 failed, 0 ignored**（2.96s）；产物 `anything-gpui-linux-x64`（`25,966,447` bytes，`.tar.gz` 内含可执行文件、说明与扩展包）。
 - **仍待执行的正式切换门槛**：macOS arm64 与 Linux x64 实机 GUI 交互/文件对话框/LaunchAgent 与 XDG 自启动/系统通知/IME 验收；Windows 100%/150%/200% 多 DPI 与真实微软拼音 IME 候选窗人工复核；代码签名/公证与生产 `minisign` 发布链路（含可选是否在 Windows CI 安装 NSIS）；以及 `release-checklist.md` §5.5 中的延期项产品决策。
+
+## 2027-01-01 · 全部纳入 5 项延期项与独立网速测试窗口
+
+按用户指令将 `release-checklist.md` §5.5 全部延期项（关机/休眠电源动作、拖拽队列排序、独立完成浮窗、全文正文搜索）以及**独立网速测试窗口**全部纳入 `native-ui/`，并在 `.github/workflows/gpui-ci.yml` 增加 Windows CI 自动安装 NSIS 产出 `*-setup.exe`（`crates/dl-*`、`src-tauri/*`、`native-ui/Cargo.toml`、`native-ui/Cargo.lock`、`main` 均未改动，未执行安装器）。
+
+- **新增与变更**：
+  - **电源完成动作与 30 秒可取消倒计时**（`desktop.rs`、`popups.rs`、`prefs.rs`、`shell.rs`、`service.rs`）：新增跨平台 `PowerAction` / `power_command_spec` / `execute_power_action`（含 Windows `CREATE_NO_WINDOW` 与测试安全阀 `ANYTHING_GPUI_DRY_RUN_POWER`）；`DoneAction` 扩展至 `无操作` / `打开目录` / `自动关闭` / `休眠电脑` / `关闭电脑` 并持久化 `after_done`；仅在所有未完成任务结束后二次校验 `engine.list_tasks` 才启动 30 秒倒计时（新任务启动自动取消，主窗与进度弹窗均可立即取消）。
+  - **独立完成浮窗**（`completed_popup.rs`，`540×292`，单层 `Root`）：由 `Service::drain_completed()` 自动唤起（设置 → 高级 → 桌面集成可开关 `gpui_popup_completed`），支持批量完成切换胶囊、`复制路径`、`定位文件`、`忽略此项`、`全部关闭`、`Esc` 与删除任务联动关闭；关窗不退出后台进程。
+  - **GPUI 原生拖拽队列排序**（`ops.rs`、`list.rs`、`shell.rs`）：排队视图（`status == 2 && sort == 0`）展示 `GripVertical` 把手、`DragTaskBadge`、`on_drag` / `can_drop` / `drag_over` / `on_drop`（位于 `.context_menu(...)` 之前）及 `queue_order` 排序；**重要发现**：新集成测试检出 `crates/dl-engine/src/engine.rs:1274–1305` 的 `"up"` / `"down"` 分支在 `queue_order` 不相等时交换方向反转（空操作），在不改动 `crates/dl-*` 前提下，已在 `native-ui/src/ops.rs` 改用 `compute_reordered_ids` / `compute_reordered_dir` + 逆序 `engine.reorder_queue(id, "top")` 彻底绕开并验证落库顺序准确。
+  - **全文正文搜索**（`shell.rs`、`list.rs`）：主搜索栏支持 120 ms 防抖异步调用 `engine.search_content`，命中文章任务展示紫色 `正文命中` 标签及统计文案。
+  - **独立网速测试窗口**（`speed_popup.rs`、`net.rs`，`620×540`，单层 `Root`）：`网络诊断` 第 3 张卡片切换为 `打开测速窗口` 入口；独立窗口提供 `自动优选` / `Cloudflare` / `CacheFly` 节点分段标签、实时 `MB/s` + `Mbps` 主读数、平滑 `AreaChart` 带宽曲线与 6 项指标，`Esc` 或关窗自动取消正在进行的测速且不退出主程序。
+  - **Windows CI NSIS**：`.github/workflows/gpui-ci.yml` 增加 `choco install nsis --no-progress -y` 并向 `scripts/package-gpui.ps1` 传入 `-RequireInstaller`。
+- **本地验证与独立 UI 复核**：
+  - `native-ui`：`cargo +1.100.1 fmt --check`、`rustfmt +1.100.1 --edition 2024 --check src/shell.rs`、`clippy --release --locked --all-targets -- -D warnings` 全部零警告通过；`test --release --locked` **60 passed, 0 failed, 0 ignored**（新增 `power_command_spec_returns_expected_platform_command`、`completed_queue_dedups_preserves_selection_and_dismisses`、`compute_reordered_handles_drag_and_directions`、`fmt_mbps_and_server_labels_are_accurate`、`drag_reorder_and_bottom_persist_queue_order`、`content_task_full_text_search_matches_body`、`power_action_guard_blocks_while_unfinished_tasks_remain`）；`build --release --locked` 通过；静态残留扫描 **0** 匹配；`git diff --check` 干净。
+  - 既有工作区回归：`cargo test --workspace --locked` **201 passed, 0 failed, 3 ignored**；`node scripts/test_extension_transport.cjs` **PASS**；`npm --prefix ui run test:store` **11 passed, 0 failed**。
+  - Windows GUI QA（`capture.py`、`qa_popups.py`、`qa_dynamic.py`）全部退出码 `0`：全套 **30** 张 PNG 新鲜归档，`demo.bin` / `popup-demo.bin` 逐字节校验一致，`SpeedTestPopup` `Esc` 关闭不退主进程、`CompletedPopup` 在主窗最小化下自动弹出且关闭不退主进程、全文搜索 `nebula-search-qa` 过滤命中（`diff=0.032`）、SQLite `integrity_check == ok`、无 `AnythingGPUIpreview` 注册表残留，所有日志干净。
+  - 独立只读审查员 `5ab34e58-9a56-4410-ae86-204ec3987a6c`（未读取源码）：首轮 `04`/`08`/`18`/`28`/`31` 通过、`27` 轻微留白建议，检出 `30` 因脚本点击了 `quick_link` 未命中搜索框；收紧 `CompletedPopup` 至 `540×292`、对齐排队表头 `14px` 把手列并修正 `capture.py` 扫描列后复检 **`PASS（3/3 通过，阻断项 0）`**（合计 **7/7 无阻断**）。
+- **更新后产物与校验和**（安装器仅编译校验，未执行）：
+  - `E:\cargo-target\release\anything-native-preview.exe`（`46,867,968` bytes）：SHA256 `6EA51DEE4215C6750424F6D05ACA59318A5617E358CD2A7281C7ADC7885A1AD1`
+  - `.smoke/dist/Anything-GPUI-v0.9.0-preview.1-windows-x64.zip`（`17,174,005` bytes）：SHA256 `6ABB9DD419BEBED4877B1EDEC08B4A96CD999DF813BDBC477169F84F4819E37E`
+  - `.smoke/dist/Anything-GPUI-v0.9.0-preview.1-windows-x64-setup.exe`（`11,226,613` bytes，NSIS LZMA 23.7%）：SHA256 `613A1852DEF261C7260C63773E0A89020692078661D456E968057910A8981780`
+  - `.smoke/dist/anything-downloader-extension.zip`（`178,391` bytes）：SHA256 `297B686FE0F1F6B10A77AF6FD983BE1CF5E207812D0F75587EEEBB45983D4801`
+  - `.smoke/Anything-GPUI-full-windows-x64.zip`（`17,174,005` bytes）：SHA256 `6ABB9DD419BEBED4877B1EDEC08B4A96CD999DF813BDBC477169F84F4819E37E`
+  - `.smoke/Anything-GPUI-full-screenshots.zip`（30 张 PNG，`2,223,187` bytes）：SHA256 `225223B87C9C0983F1B1147F0F1E86B84172F4519A5F4DBCD1ED480D7B4301E2`

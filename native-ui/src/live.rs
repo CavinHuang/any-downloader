@@ -104,6 +104,7 @@ impl MainView {
             self.selected.clear();
             self.detail = None;
             self.popups.targets.remove(id);
+            self.popups.completed_queue.dismiss(Some(id));
             self.refresh();
         } else {
             self.index.remove(id);

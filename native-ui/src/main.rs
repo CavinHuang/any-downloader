@@ -2,6 +2,7 @@
 
 mod bridge;
 mod capture;
+mod completed_popup;
 mod demo;
 mod desktop;
 mod live;
@@ -11,6 +12,7 @@ mod ops;
 mod popups;
 mod prefs;
 mod remote;
+mod speed_popup;
 mod updater;
 use dl_engine::Engine;
 use live::{UiTx, UiUpdate, line, live_page, panel};
